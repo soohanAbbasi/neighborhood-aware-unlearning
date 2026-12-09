@@ -242,12 +242,21 @@ class PilotTimingCallback(Callback):
         self.validation_steps: list = []
         self.sanity_check_seconds: Optional[float] = None
         self._val_start: Optional[float] = None
+        self._cuda_device: Optional[torch.device] = None
+
+    @staticmethod
+    def _cuda_root_device(trainer: Trainer) -> Optional[torch.device]:
+        """The trainer's root device if it is a CUDA device, else None (e.g. a CPU run on a
+        machine where CUDA is available)."""
+        device = trainer.strategy.root_device
+        return device if device.type == "cuda" else None
 
     def on_fit_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         self.fit_start = time.time()
         self.start_step = int(trainer.global_step)
-        if torch.cuda.is_available():
-            torch.cuda.reset_peak_memory_stats()
+        self._cuda_device = self._cuda_root_device(trainer)
+        if self._cuda_device is not None:
+            torch.cuda.reset_peak_memory_stats(self._cuda_device)
 
     def on_validation_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         self._val_start = time.time()
@@ -268,15 +277,16 @@ class PilotTimingCallback(Callback):
         self._write(trainer)
 
     def summary(self, global_step: int) -> Dict[str, Any]:
-        """Timing summary; ``train_seconds`` excludes validation and the sanity check."""
+        """Timing summary; ``train_seconds`` excludes validation and the sanity check.
+        GPU memory is reported only when the trainer runs on CUDA, otherwise None."""
         fit_seconds = time.time() - self.fit_start if self.fit_start is not None else 0.0
         val_total = float(sum(self.validation_seconds))
         train_seconds = fit_seconds - val_total - float(self.sanity_check_seconds or 0.0)
         steps = int(global_step) - self.start_step
         peak_alloc = peak_reserved = None
-        if torch.cuda.is_available():
-            peak_alloc = int(torch.cuda.max_memory_allocated())
-            peak_reserved = int(torch.cuda.max_memory_reserved())
+        if self._cuda_device is not None:
+            peak_alloc = int(torch.cuda.max_memory_allocated(self._cuda_device))
+            peak_reserved = int(torch.cuda.max_memory_reserved(self._cuda_device))
         return {
             "optimizer_steps": steps,
             "global_step": int(global_step),

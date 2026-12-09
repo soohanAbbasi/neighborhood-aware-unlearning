@@ -339,7 +339,8 @@ My recommendation is A, optionally with B as a cheap extra signal. **Please choo
   - `google.cloud.bigquery`, imported at module level by `src/utils/inference_utils.py:10`,
     so it is needed for `src.inference` (embeddings and SIDs).
   - `pyarrow`, `fsspec`, `psutil` and `pandas`.
-- **Python version:** Kaggle's current image is Python 3.11 (check with `python --version`).
+- **Python version:** Kaggle's image runs **Python 3.13** (seen on the Kaggle T4 run of
+  `pytest tests/pilot`; earlier assumed 3.11).
   There is nothing 3.10-specific in the code that I saw. This container is 3.13 with no torch,
   so I cannot run the pipeline here at all.
 - **P100 (sm_60):**

@@ -119,7 +119,7 @@ def test_secondary_metrics_filename(tmp_path):
     assert not (out / "run_meta.json").exists()  # test-only runs never write run_meta
 
 
-def test_timing_callback_records_validation_and_steps(tmp_path):
+def _timing_fit(tmp_path):
     from src.pilot.callbacks import PilotTimingCallback
 
     out = tmp_path / "timing.json"
@@ -131,7 +131,11 @@ def test_timing_callback_records_validation_and_steps(tmp_path):
         limit_val_batches=1, num_sanity_val_steps=1, default_root_dir=str(tmp_path),
     )
     trainer.fit(TinyModule(), _loader(), _loader())
-    data = json.loads(out.read_text())
+    return json.loads(out.read_text())
+
+
+def test_timing_callback_records_validation_and_steps(tmp_path):
+    data = _timing_fit(tmp_path)
     assert data["optimizer_steps"] == 6 and data["global_step"] == 6
     # val every 4 batches = every 2 optimizer steps; the sanity check is kept apart
     assert data["validation_at_steps"] == [2, 4, 6]
@@ -140,3 +144,22 @@ def test_timing_callback_records_validation_and_steps(tmp_path):
     assert data["optimizer_steps_per_sec"] > 0
     assert data["train_seconds_without_validation"] <= data["fit_seconds"]
     assert data["peak_gpu_memory_allocated_bytes"] is None  # CPU run
+
+
+def test_timing_callback_no_gpu_memory_for_cpu_trainer_when_cuda_available(tmp_path, monkeypatch):
+    """CUDA available (as on Kaggle) but the trainer runs on CPU: GPU memory must be None and
+    no torch.cuda memory function may be called."""
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("torch.cuda memory API called for a CPU trainer")
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    for name in ("reset_peak_memory_stats", "max_memory_allocated", "max_memory_reserved"):
+        monkeypatch.setattr(torch.cuda, name, fail)
+    data = _timing_fit(tmp_path)
+    assert torch.cuda.is_available()
+    assert data["peak_gpu_memory_allocated_bytes"] is None
+    assert data["peak_gpu_memory_reserved_bytes"] is None
+    assert data["optimizer_steps"] == 6 and calls == []
