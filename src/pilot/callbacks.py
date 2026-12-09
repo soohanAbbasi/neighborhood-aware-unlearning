@@ -1,0 +1,225 @@
+"""Opt-in Lightning callbacks for the pilot (enabled only through Hydra flags).
+
+* ``PilotSnapshotCheckpoint``: weights-only snapshots every K optimizer steps, kept forever.
+* ``PilotRunMetaCallback``: writes ``run_meta.json`` during/after training and the test
+  metrics file after ``trainer.test``.
+
+Neither callback touches the model, the loss, the optimizer, or the data.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+import torch
+from lightning import Callback, LightningModule, Trainer
+from lightning.pytorch.callbacks import ModelCheckpoint
+
+from src.pilot.run_info import environment_info, git_info, write_json
+
+SNAPSHOT_FILENAME = "snapshot_step{step:07d}"
+
+
+class PilotSnapshotCheckpoint(ModelCheckpoint):
+    """``ModelCheckpoint`` preset: weights-only, every ``every_n_train_steps`` optimizer
+    steps, ``save_top_k=-1`` (keep all), no monitor, no ``last.ckpt``.
+
+    ``dirpath`` must differ from every other ``ModelCheckpoint``'s directory, so the repo's
+    resume logic (which picks the newest ``*.ckpt`` in ``callbacks.model_checkpoint.dirpath``)
+    can never pick a weights-only snapshot.
+    """
+
+    def __init__(self, dirpath: str, every_n_train_steps: int) -> None:
+        if every_n_train_steps is None or int(every_n_train_steps) <= 0:
+            raise ValueError("every_n_train_steps must be a positive integer")
+        super().__init__(
+            dirpath=dirpath,
+            filename=SNAPSHOT_FILENAME,
+            monitor=None,
+            save_last=False,
+            save_top_k=-1,
+            save_weights_only=True,
+            auto_insert_metric_name=False,
+            every_n_train_steps=int(every_n_train_steps),
+            save_on_train_epoch_end=False,
+        )
+
+    def setup(self, trainer: Trainer, pl_module: LightningModule, stage: str) -> None:
+        super().setup(trainer, pl_module, stage)
+        mine = os.path.realpath(str(self.dirpath))
+        for cb in trainer.callbacks:
+            if cb is self or not isinstance(cb, ModelCheckpoint) or cb.dirpath is None:
+                continue
+            if os.path.realpath(str(cb.dirpath)) == mine:
+                raise ValueError(
+                    f"PilotSnapshotCheckpoint dirpath {mine} is also used by another "
+                    "ModelCheckpoint; use a separate directory (e.g. <run_dir>/snapshots)."
+                )
+
+
+def _decoding_info(pl_module: LightningModule) -> Dict[str, Any]:
+    return {
+        "beam_width": getattr(pl_module, "top_k_for_generation", None),
+        "constrained_decoding": getattr(pl_module, "should_check_prefix", None),
+    }
+
+
+def _to_python(value: Any) -> Any:
+    if torch.is_tensor(value):
+        return value.item() if value.numel() == 1 else value.tolist()
+    return value
+
+
+class PilotRunMetaCallback(Callback):
+    """Writes ``<out_dir>/<run_meta_filename>`` and ``<out_dir>/<metrics_filename>``.
+
+    ``run_meta.json`` is (re)written at every validation end and at fit end. Training
+    wall-clock, the number of training batches seen, and the peak GPU memory are stored in
+    the callback state, so they continue across resumes from a full checkpoint
+    (``last.ckpt``). Time after the last checkpoint of an interrupted session is lost.
+
+    The metrics file is written at test end with all ``test/*`` metrics plus the decoding
+    settings (beam width, constrained flag) of the evaluated model.
+    """
+
+    def __init__(
+        self,
+        out_dir: str,
+        seed: Optional[int] = None,
+        data_dir: Optional[str] = None,
+        semantic_id_path: Optional[str] = None,
+        batch_size_per_device: Optional[int] = None,
+        metrics_filename: str = "metrics.json",
+        run_meta_filename: str = "run_meta.json",
+        compute_dataset_counts: bool = True,
+    ) -> None:
+        super().__init__()
+        self.out_dir = str(out_dir)
+        self.seed = seed
+        self.data_dir = data_dir
+        self.semantic_id_path = semantic_id_path
+        self.batch_size_per_device = batch_size_per_device
+        self.metrics_filename = metrics_filename
+        self.run_meta_filename = run_meta_filename
+        self.compute_dataset_counts = compute_dataset_counts
+        # Checkpointed state.
+        self.train_batches_seen = 0
+        self.wall_clock_accumulated = 0.0
+        self.peak_gpu_memory_bytes = 0
+        self.dataset_counts: Optional[Dict[str, Any]] = None
+        self.resumes = 0
+        # Per-process state.
+        self._segment_start: Optional[float] = None
+
+    # ---- state -------------------------------------------------------------------------
+    def _wall_clock(self) -> float:
+        current = 0.0 if self._segment_start is None else time.time() - self._segment_start
+        return self.wall_clock_accumulated + current
+
+    def _peak_memory(self) -> int:
+        current = torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0
+        return int(max(self.peak_gpu_memory_bytes, current))
+
+    def state_dict(self) -> Dict[str, Any]:
+        return {
+            "train_batches_seen": self.train_batches_seen,
+            "wall_clock_seconds": self._wall_clock(),
+            "peak_gpu_memory_bytes": self._peak_memory(),
+            "dataset_counts": self.dataset_counts,
+            "resumes": self.resumes,
+        }
+
+    def load_state_dict(self, state_dict: Dict[str, Any]) -> None:
+        self.train_batches_seen = int(state_dict.get("train_batches_seen", 0))
+        self.wall_clock_accumulated = float(state_dict.get("wall_clock_seconds", 0.0))
+        self.peak_gpu_memory_bytes = int(state_dict.get("peak_gpu_memory_bytes", 0))
+        self.dataset_counts = state_dict.get("dataset_counts")
+        self.resumes = int(state_dict.get("resumes", 0)) + 1
+
+    # ---- hooks -------------------------------------------------------------------------
+    def on_fit_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        self._segment_start = time.time()
+        if self.compute_dataset_counts and self.dataset_counts is None and self.data_dir:
+            if trainer.is_global_zero:
+                from src.pilot.data import dataset_counts
+
+                self.dataset_counts = dataset_counts(self.data_dir, self.semantic_id_path)
+                print(f"[pilot] dataset counts: {self.dataset_counts}")
+
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
+        self.train_batches_seen += 1
+
+    def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        if trainer.state.fn == "fit":
+            self._write_run_meta(trainer, pl_module)
+
+    def on_fit_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        self._write_run_meta(trainer, pl_module)
+
+    def on_test_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        if not trainer.is_global_zero:
+            return
+        metrics = {
+            k: _to_python(v)
+            for k, v in trainer.callback_metrics.items()
+            if k.startswith("test/")
+        }
+        payload = {
+            "metrics": metrics,
+            "decoding": _decoding_info(pl_module),
+            "ckpt_path": getattr(trainer, "ckpt_path", None),
+            "seed": self.seed,
+            "data_dir": self.data_dir,
+            "semantic_id_path": self.semantic_id_path,
+            "written_at": datetime.now(timezone.utc).isoformat(),
+            **git_info(),
+            **environment_info(),
+        }
+        write_json(os.path.join(self.out_dir, self.metrics_filename), payload)
+
+    # ---- writer ------------------------------------------------------------------------
+    def _write_run_meta(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        if not trainer.is_global_zero or not self.run_meta_filename:
+            return
+        rows = (
+            self.train_batches_seen * int(self.batch_size_per_device)
+            if self.batch_size_per_device
+            else None
+        )
+        train_rows = (
+            (self.dataset_counts or {}).get("training") or {}
+        ).get("rows")
+        ckpt_cb = getattr(trainer, "checkpoint_callback", None)
+        peak = self._peak_memory()
+        payload = {
+            "run_name": os.path.basename(os.path.normpath(self.out_dir)),
+            "wall_clock_seconds": self._wall_clock(),
+            "peak_gpu_memory_bytes": peak,
+            "peak_gpu_memory_gib": peak / 2**30,
+            "optimizer_steps": int(trainer.global_step),
+            "train_batches_seen": self.train_batches_seen,
+            "accumulate_grad_batches": int(trainer.accumulate_grad_batches),
+            "batch_size_per_device": self.batch_size_per_device,
+            "rows_consumed": rows,
+            # The training stream is infinite (Lightning stays in epoch 0), so epochs are
+            # derived as rows consumed / training rows.
+            "epochs_equivalent": (rows / train_rows) if rows and train_rows else None,
+            "lightning_epoch": int(trainer.current_epoch),
+            "precision": str(trainer.precision),
+            "num_devices": int(trainer.num_devices),
+            "resumes": self.resumes,
+            "dataset_counts": self.dataset_counts,
+            "decoding": _decoding_info(pl_module),
+            "seed": self.seed,
+            "data_dir": self.data_dir,
+            "semantic_id_path": self.semantic_id_path,
+            "best_model_path": getattr(ckpt_cb, "best_model_path", None),
+            "best_model_score": _to_python(getattr(ckpt_cb, "best_model_score", None)),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            **git_info(),
+            **environment_info(),
+        }
+        write_json(os.path.join(self.out_dir, self.run_meta_filename), payload)

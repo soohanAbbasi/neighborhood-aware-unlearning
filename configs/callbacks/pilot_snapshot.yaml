@@ -1,0 +1,6 @@
+# Pilot: weights-only snapshots every K optimizer steps (save_top_k=-1).
+# Off by default. Enable on the training command line with:
+#   +callbacks@callbacks.pilot_snapshot=pilot_snapshot callbacks.pilot_snapshot.every_n_train_steps=<K>
+_target_: src.pilot.callbacks.PilotSnapshotCheckpoint
+dirpath: ${paths.output_dir}/snapshots
+every_n_train_steps: ???

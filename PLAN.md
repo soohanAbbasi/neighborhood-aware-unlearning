@@ -413,3 +413,68 @@ My recommendation is A, optionally with B as a cheap extra signal. **Please choo
 2. Hydra-flagged instrumentation (off by default) and pytest tests on toy tensors.
 3. Clean run, then the reproduction gate. Stop if it fails.
 4. Poisoned run with labels and trajectories, then AUROC.
+
+---
+
+## Decisions (answered) and implemented pilot tooling
+
+Decisions are recorded in CLAUDE.md: Q1 = A only, Q2 = repo default decoding for the gate and
+validation plus a secondary beam-20 constrained evaluation, Q3 = unpopular, Q4 = precision 32
+for RQ-KMeans with seed 42, Q5 = `src/pilot/` and `tests/pilot/`, target GPU = Kaggle T4.
+
+New code. No existing file is modified. Everything is off unless enabled by the flags below.
+
+| File | Purpose |
+|---|---|
+| `src/pilot/callbacks.py` | `PilotSnapshotCheckpoint` (weights-only, every K optimizer steps, `save_top_k=-1`, separate dir) and `PilotRunMetaCallback` (`run_meta.json`, metrics file) |
+| `src/pilot/windows.py` | deterministic n-1 "full prefix -> next item" windows, built exactly like `collate_fn_train` + `NextKTokenMasking`, including the 120-token left trim |
+| `src/pilot/scoring.py` | per-level CE (`reduction='none'`), per-user aggregation, eval + no_grad scoring |
+| `src/pilot/score_snapshots.py` | Hydra entry point: scores every snapshot and writes `loss_traj.npz` (+ `labels.csv`, `score_meta.json`) |
+| `src/pilot/labels.py` | `is_fake` from `forget_manifest.json`, cross-checked with `user_id > max_clean_user_id` |
+| `src/pilot/data.py` | TFRecord reader and dataset counts (`python -m src.pilot.data <data_dir> --semantic_id_path <sids.pt>`) |
+| `src/pilot/traj_io.py`, `run_info.py` | npz I/O with shape checks; git/env info |
+| `configs/callbacks/pilot_snapshot.yaml`, `pilot_run_meta.yaml`, `configs/pilot_score.yaml` | Hydra configs |
+
+### Commands (Kaggle T4; `D`, `SID` as in §a)
+```bash
+python -m pytest tests/pilot -q
+python -m src.pilot.data $D --semantic_id_path $SID          # print dataset counts
+```
+Training with snapshots and run_meta. The same command is used for a resume, with the same
+`hydra.run.dir` and `ckpt_path`:
+```bash
+python -m src.train experiment=tiger_train_flat data_dir=$D "semantic_id_path='$SID'" num_hierarchies=4 seed=2 \
+  trainer.devices=1 trainer.strategy=auto trainer.sync_batchnorm=false hydra.run.dir=outputs/rec_clean \
+  +callbacks@callbacks.pilot_snapshot=pilot_snapshot callbacks.pilot_snapshot.every_n_train_steps=<K> \
+  +callbacks@callbacks.pilot_run_meta=pilot_run_meta callbacks.pilot_run_meta.out_dir=outputs/pilot/clean \
+  [ckpt_path=outputs/rec_clean/checkpoints/last.ckpt]
+```
+Secondary evaluation (beam 20, constrained) of the final checkpoint:
+```bash
+python -m scripts.eval_ckpt_on_test experiment=tiger_train_flat data_dir=$D "semantic_id_path='$SID'" \
+  "ckpt_path='<best.ckpt>'" num_hierarchies=4 seed=2 train=False test=True \
+  trainer.devices=1 trainer.strategy=auto trainer.sync_batchnorm=false trainer.num_nodes=1 \
+  trainer.deterministic=true callbacks.model_checkpoint=null callbacks.early_stopping=null \
+  +model.top_k_for_generation=20 +model.should_check_prefix=true hydra.run.dir=outputs/eval_clean_beam20c \
+  +callbacks@callbacks.pilot_run_meta=pilot_run_meta callbacks.pilot_run_meta.out_dir=outputs/pilot/clean \
+  callbacks.pilot_run_meta.metrics_filename=metrics_beam20_constrained.json
+```
+Offline scoring. Add `pilot.write_labels=true` for the poisoned run:
+```bash
+python -m src.pilot.score_snapshots experiment=tiger_train_flat data_dir=$D "semantic_id_path='$SID'" \
+  num_hierarchies=4 pilot.run_name=clean pilot.snapshot_dir=outputs/rec_clean/snapshots
+```
+
+### Verified here (CPU, toy data; no real data, no GPU)
+- `pytest tests/pilot`: 37 passed (torch 2.6.0, lightning 2.5.0, transformers 4.47.0,
+  tensorflow 2.22, Python 3.13).
+- The window inputs are tensor-identical to the repo's `collate_fn_train` output, including the
+  trim. The scorer's per-level CE averaged over the batch and summed over levels equals
+  `model_step`'s loss on a tiny TIGER.
+- A real `src.train` run on toy TFRecords with both callbacks enabled wrote snapshots every 2
+  steps, `run_meta.json` and `metrics.json`. Resuming from `last.ckpt` continued the
+  counters. `score_snapshots` produced `loss_traj.npz` from those snapshots.
+- On CPU this smoke run needed
+  `data_loading.train_dataloader_config.dataloader.collate_fn.max_batch_size=16`, because the
+  full model on 512 windows took over 10 GB of RAM. That override was for the CPU smoke test
+  only, not for the real runs.

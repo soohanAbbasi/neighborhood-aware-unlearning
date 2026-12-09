@@ -1,0 +1,25 @@
+# @package _global_
+# Pilot offline scorer (src/pilot/score_snapshots.py). Composes the normal training config, so
+# the model is built from the same experiment and overrides used for training, e.g.
+#   python -m src.pilot.score_snapshots experiment=tiger_train_flat data_dir=<data> \
+#     "semantic_id_path='<sids.pt>'" num_hierarchies=4 \
+#     pilot.run_name=<run_name> pilot.snapshot_dir=<train_run_dir>/snapshots [pilot.write_labels=true]
+defaults:
+  - train
+  - _self_
+
+task_name: pilot_score
+
+pilot:
+  run_name: ???
+  out_dir: outputs/pilot/${pilot.run_name}
+  snapshot_dir: ???
+  training_dir: ${data_dir}/training
+  batch_size: 1024
+  device: auto
+  write_labels: false
+  manifest_path: ${data_dir}/forget_manifest.json
+
+hydra:
+  run:
+    dir: ${pilot.out_dir}/hydra_score

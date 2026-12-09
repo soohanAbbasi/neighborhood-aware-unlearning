@@ -1,0 +1,12 @@
+# Pilot: writes <out_dir>/run_meta.json (training) and <out_dir>/<metrics_filename> (test).
+# Off by default. Enable with:
+#   +callbacks@callbacks.pilot_run_meta=pilot_run_meta callbacks.pilot_run_meta.out_dir=outputs/pilot/<run_name>
+_target_: src.pilot.callbacks.PilotRunMetaCallback
+out_dir: ???
+seed: ${seed}
+data_dir: ${data_dir}
+semantic_id_path: ${semantic_id_path}
+batch_size_per_device: ${data_loading.train_dataloader_config.dataloader.batch_size_per_device}
+metrics_filename: metrics.json
+run_meta_filename: run_meta.json
+compute_dataset_counts: true
