@@ -28,6 +28,9 @@ REPO = "/tmp/nau"                      # clone location (not part of the noteboo
 WORK = "/tmp/prepare_work"             # intermediate files (not part of the output)
 PREP = "/kaggle/working/prepared"      # notebook output -> Kaggle Dataset input for 01_train
 
+SESSION_LIMIT_H = 9.0    # Kaggle session limit in hours: check the value shown in the Kaggle UI
+SAFETY_MARGIN_H = 0.75   # plan to finish this long before the limit (saving the output takes time)
+
 # %%
 # ---- Environment check: fail early unless the GPU is a T4 with sm_75 kernels ----------
 import json, os, platform, subprocess, sys, time
@@ -58,6 +61,10 @@ if "T4" not in ENV["gpu"]:
 if "sm_75" not in ENV["arch_list"]:
     raise RuntimeError(f"This torch build has no sm_75 kernels ({ENV['arch_list']}); it cannot run on a T4.")
 print("OK: Tesla T4 with sm_75 kernels.")
+print(f"SESSION_LIMIT_H = {SESSION_LIMIT_H} h, SAFETY_MARGIN_H = {SAFETY_MARGIN_H} h "
+      f"-> work is planned to end {SESSION_LIMIT_H - SAFETY_MARGIN_H:.2f} h after the session start.")
+print("REMINDER: check the session limit shown in the Kaggle UI (notebook editor, session/quota "
+      "panel) and set SESSION_LIMIT_H in the first code cell if it differs.")
 
 # %%
 # ---- Clone the fork --------------------------------------------------------------------
@@ -119,6 +126,10 @@ def gpu_time(label):
     CLOCK.report(label)
     total = ku.update_gpu_ledger(GPU_LEDGER, SESSION_KEY, label, CLOCK.elapsed_hours())
     print(f"[GPU time] total recorded for 00_prepare: {total:.2f} h")
+    left = SESSION_LIMIT_H - SAFETY_MARGIN_H - CLOCK.elapsed_hours()
+    print(f"[GPU time] {left:.2f} h left before SESSION_LIMIT_H - SAFETY_MARGIN_H")
+    if left < 0:
+        print("WARNING: past the planned session end; the session may be stopped before the output is saved.")
 
 def run(cmd, log_name, env=None):
     """Run a pipeline command from the repo root; stream its output, keep a log, fail loudly."""

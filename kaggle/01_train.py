@@ -24,8 +24,8 @@ MODE = "smoke"           # "smoke" or "full"
 SNAPSHOT_EVERY_K = None  # optimizer steps between snapshots; fill in after the smoke run (target 20-40 snapshots)
 
 SMOKE_MAX_STEPS = 300
-SESSION_LIMIT_H = 12.0   # Kaggle session limit
-SAFETY_MARGIN_H = 0.75   # kept free at the end of a session (saving the output takes time)
+SESSION_LIMIT_H = 9.0    # Kaggle session limit in hours: check the value shown in the Kaggle UI
+SAFETY_MARGIN_H = 0.75   # stop this long before the limit (saving the output takes time)
 MIN_STAGE_H = 1.0        # do not start an evaluation/scoring stage with less time left than this
 
 REPO = "/tmp/nau"
@@ -66,6 +66,10 @@ if "T4" not in ENV["gpu"]:
 if "sm_75" not in ENV["arch_list"]:
     raise RuntimeError(f"This torch build has no sm_75 kernels ({ENV['arch_list']}); it cannot run on a T4.")
 print("OK: Tesla T4 with sm_75 kernels.")
+print(f"SESSION_LIMIT_H = {SESSION_LIMIT_H} h, SAFETY_MARGIN_H = {SAFETY_MARGIN_H} h "
+      f"-> work is planned to end {SESSION_LIMIT_H - SAFETY_MARGIN_H:.2f} h after the session start.")
+print("REMINDER: check the session limit shown in the Kaggle UI (notebook editor, session/quota "
+      "panel) and set SESSION_LIMIT_H in the first code cell if it differs.")
 if MODE == "full" and os.environ.get("KAGGLE_KERNEL_RUN_TYPE") == "Interactive":
     print("WARNING: interactive session. For MODE='full' use Save Version -> Save & Run All "
           "(Commit); an interactive session's /kaggle/working is lost when it ends.")
@@ -204,7 +208,8 @@ if MODE == "smoke":
     snapshot_bytes = sum(t.numel() * t.element_size() for t in last["state_dict"].values())
     n_params = sum(t.numel() for t in last["state_dict"].values())
     sps, val_s = timing["optimizer_steps_per_sec"], timing["mean_validation_seconds"]
-    projection = ku.project_runtime(sps, val_s or 0.0, val_every_steps)
+    projection = ku.project_runtime(sps, val_s or 0.0, val_every_steps,
+                                    session_hours=SESSION_LIMIT_H - SAFETY_MARGIN_H)
     report = {
         "run": RUN, "gpu": ENV["gpu"], "torch": ENV["torch"], "git_commit": GIT_COMMIT,
         "smoke_max_steps": SMOKE_MAX_STEPS, "timing": timing,
@@ -239,7 +244,7 @@ if MODE == "smoke":
     print("\nprojected wall-clock (training + validation):")
     for r in projection:
         print(f"  {r['optimizer_steps']:>6} steps: {r['total_hours']:6.2f} h  (train {r['train_hours']:.2f} h + "
-              f"{r['validations']} validations {r['validation_hours']:.2f} h) -> {r['kaggle_sessions_of_11h']} session(s); "
+              f"{r['validations']} validations {r['validation_hours']:.2f} h) -> {r['kaggle_sessions']} session(s) of {r['session_hours']:.2f} h; "
               f"K for 20/30/40 snapshots: {r['K_for_snapshots']}")
     print("=" * 80)
     print("Send smoke_report.json back; SNAPSHOT_EVERY_K is chosen from it.")

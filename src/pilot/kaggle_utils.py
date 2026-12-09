@@ -197,9 +197,11 @@ def project_runtime(
     val_every_steps: int,
     targets: Iterable[int] = (5000, 10000, 20000),
     snapshot_counts: Iterable[int] = (20, 30, 40),
+    session_hours: float = 8.25,
 ) -> List[Dict]:
     """Projected wall-clock for ``N`` optimizer steps: training at the measured rate plus one
-    validation every ``val_every_steps`` steps; with K = round(N / n) for n snapshots."""
+    validation every ``val_every_steps`` steps; with K = round(N / n) for n snapshots and the
+    number of Kaggle sessions of ``session_hours`` usable hours each."""
     rows = []
     for n_steps in targets:
         train_h = n_steps / steps_per_sec / 3600.0
@@ -211,7 +213,8 @@ def project_runtime(
             "validations": int(n_val),
             "validation_hours": val_h,
             "total_hours": train_h + val_h,
-            "kaggle_sessions_of_11h": math.ceil((train_h + val_h) / 11.0),
+            "session_hours": float(session_hours),
+            "kaggle_sessions": math.ceil((train_h + val_h) / session_hours),
             "K_for_snapshots": {int(n): max(1, int(round(n_steps / n))) for n in snapshot_counts},
         })
     return rows

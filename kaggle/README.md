@@ -16,6 +16,9 @@ Tesla T4 and that the torch build has `sm_75`, and stops otherwise. It uses one 
 ## Kaggle settings (every notebook)
 - **Accelerator: GPU T4 x2.** Do not use P100.
 - **Internet: on.** The notebooks need pip, GitHub, Google Drive (gdown) and Hugging Face.
+- **Session limit:** `SESSION_LIMIT_H` in the first code cell (default 9.0 h). Check the limit
+  shown in the Kaggle UI and change it if it differs. Work is planned to end
+  `SAFETY_MARGIN_H` (0.75 h) before it.
 - Run with **Save Version -> Save & Run All (Commit)**. Kaggle keeps `/kaggle/working/` only
   for committed versions, and a committed version can be attached as an input later.
 - Import a notebook: Kaggle -> Create -> New Notebook -> File -> Import Notebook -> upload
@@ -42,8 +45,8 @@ Tesla T4 and that the torch build has `sm_75`, and stops otherwise. It uses one 
 
 ### 3. `01_train`, `RUN="clean"`, `MODE="full"`, `SNAPSHOT_EVERY_K=<from step 2>`
 - Inputs: `00_prepare`.
-- Commit it. Training stops by itself `SAFETY_MARGIN_H` (0.75 h) before the 12 h session
-  limit if it has not finished.
+- Commit it. Training stops by itself `SAFETY_MARGIN_H` (0.75 h) before `SESSION_LIMIT_H`
+  (default 9.0 h) if it has not finished.
 - **Resume:** open the notebook -> Edit -> **Add Input -> Your Work -> Notebooks ->
   `01_train`** (the version that just ran). Remove any older `01_train` input of the same
   RUN. Keep `00_prepare`. Do not change `RUN`, `MODE` or `SNAPSHOT_EVERY_K`. Then **Save &

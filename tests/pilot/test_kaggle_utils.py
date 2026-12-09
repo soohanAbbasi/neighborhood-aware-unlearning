@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 
@@ -93,7 +94,9 @@ def test_project_runtime():
     assert r["validation_hours"] == pytest.approx(5.0)
     assert r["total_hours"] == pytest.approx(5000 / 2 / 3600 + 5.0)
     assert r["K_for_snapshots"] == {20: 250, 40: 125}
-    assert r["kaggle_sessions_of_11h"] == 1
+    assert r["kaggle_sessions"] == 1 and r["session_hours"] == 8.25
+    two = ku.project_runtime(1.0, 360.0, 100, targets=(5000,), session_hours=3.0)[0]
+    assert two["kaggle_sessions"] == math.ceil((5000 / 3600 + 5.0) / 3.0)
 
 
 def test_find_resume_run_dir(tmp_path):
