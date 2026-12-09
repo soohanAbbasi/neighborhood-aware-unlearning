@@ -60,6 +60,13 @@ class PilotSnapshotCheckpoint(ModelCheckpoint):
                 )
 
 
+def _cuda_root_device(trainer: Trainer) -> Optional[torch.device]:
+    """The trainer's root device if it is a CUDA device, else None (e.g. a CPU run on a
+    machine where CUDA is available)."""
+    device = trainer.strategy.root_device
+    return device if device.type == "cuda" else None
+
+
 def _decoding_info(pl_module: LightningModule) -> Dict[str, Any]:
     return {
         "beam_width": getattr(pl_module, "top_k_for_generation", None),
@@ -108,20 +115,27 @@ class PilotRunMetaCallback(Callback):
         # Checkpointed state.
         self.train_batches_seen = 0
         self.wall_clock_accumulated = 0.0
-        self.peak_gpu_memory_bytes = 0
+        # None until a fit segment has run on CUDA (CPU runs never report GPU memory).
+        self.peak_gpu_memory_bytes: Optional[int] = None
         self.dataset_counts: Optional[Dict[str, Any]] = None
         self.resumes = 0
         # Per-process state.
         self._segment_start: Optional[float] = None
+        self._cuda_device: Optional[torch.device] = None
 
     # ---- state -------------------------------------------------------------------------
     def _wall_clock(self) -> float:
         current = 0.0 if self._segment_start is None else time.time() - self._segment_start
         return self.wall_clock_accumulated + current
 
-    def _peak_memory(self) -> int:
-        current = torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0
-        return int(max(self.peak_gpu_memory_bytes, current))
+    def _peak_memory(self) -> Optional[int]:
+        """Peak allocated GPU memory over all fit segments that ran on CUDA; None if none did."""
+        if self._cuda_device is None:
+            return self.peak_gpu_memory_bytes
+        current = int(torch.cuda.max_memory_allocated(self._cuda_device))
+        if self.peak_gpu_memory_bytes is None:
+            return current
+        return max(self.peak_gpu_memory_bytes, current)
 
     def state_dict(self) -> Dict[str, Any]:
         return {
@@ -135,13 +149,15 @@ class PilotRunMetaCallback(Callback):
     def load_state_dict(self, state_dict: Dict[str, Any]) -> None:
         self.train_batches_seen = int(state_dict.get("train_batches_seen", 0))
         self.wall_clock_accumulated = float(state_dict.get("wall_clock_seconds", 0.0))
-        self.peak_gpu_memory_bytes = int(state_dict.get("peak_gpu_memory_bytes", 0))
+        peak = state_dict.get("peak_gpu_memory_bytes")
+        self.peak_gpu_memory_bytes = None if peak is None else int(peak)
         self.dataset_counts = state_dict.get("dataset_counts")
         self.resumes = int(state_dict.get("resumes", 0)) + 1
 
     # ---- hooks -------------------------------------------------------------------------
     def on_fit_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         self._segment_start = time.time()
+        self._cuda_device = _cuda_root_device(trainer)
         if self.compute_dataset_counts and self.dataset_counts is None and self.data_dir:
             if trainer.is_global_zero:
                 from src.pilot.data import dataset_counts
@@ -198,7 +214,7 @@ class PilotRunMetaCallback(Callback):
             "run_name": os.path.basename(os.path.normpath(self.out_dir)),
             "wall_clock_seconds": self._wall_clock(),
             "peak_gpu_memory_bytes": peak,
-            "peak_gpu_memory_gib": peak / 2**30,
+            "peak_gpu_memory_gib": None if peak is None else peak / 2**30,
             "optimizer_steps": int(trainer.global_step),
             "train_batches_seen": self.train_batches_seen,
             "accumulate_grad_batches": int(trainer.accumulate_grad_batches),
@@ -244,17 +260,10 @@ class PilotTimingCallback(Callback):
         self._val_start: Optional[float] = None
         self._cuda_device: Optional[torch.device] = None
 
-    @staticmethod
-    def _cuda_root_device(trainer: Trainer) -> Optional[torch.device]:
-        """The trainer's root device if it is a CUDA device, else None (e.g. a CPU run on a
-        machine where CUDA is available)."""
-        device = trainer.strategy.root_device
-        return device if device.type == "cuda" else None
-
     def on_fit_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         self.fit_start = time.time()
         self.start_step = int(trainer.global_step)
-        self._cuda_device = self._cuda_root_device(trainer)
+        self._cuda_device = _cuda_root_device(trainer)
         if self._cuda_device is not None:
             torch.cuda.reset_peak_memory_stats(self._cuda_device)
 

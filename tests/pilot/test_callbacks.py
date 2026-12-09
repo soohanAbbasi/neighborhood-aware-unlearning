@@ -163,3 +163,41 @@ def test_timing_callback_no_gpu_memory_for_cpu_trainer_when_cuda_available(tmp_p
     assert data["peak_gpu_memory_allocated_bytes"] is None
     assert data["peak_gpu_memory_reserved_bytes"] is None
     assert data["optimizer_steps"] == 6 and calls == []
+
+
+def test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available(tmp_path, monkeypatch):
+    """CUDA available but the trainer runs on CPU: run_meta.json reports GPU memory as None
+    (also after a resume), and no torch.cuda memory function is called."""
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("torch.cuda memory API called for a CPU trainer")
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    for name in ("reset_peak_memory_stats", "max_memory_allocated", "max_memory_reserved"):
+        monkeypatch.setattr(torch.cuda, name, fail)
+    # environment_info() names the machine's GPU (a real one on Kaggle); fake it here.
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "Tesla T4")
+    out = tmp_path / "pilot" / "run_cpu"
+    cb = PilotRunMetaCallback(out_dir=str(out), seed=2, batch_size_per_device=4,
+                              compute_dataset_counts=False)
+    trainer, _ = _trainer(tmp_path, 4, [cb])
+    trainer.fit(TinyModule(), _loader(), _loader())
+    meta = json.load(open(out / "run_meta.json"))
+    assert meta["peak_gpu_memory_bytes"] is None and meta["peak_gpu_memory_gib"] is None
+    assert meta["gpu_name"] == "Tesla T4"  # machine info, independent of the trainer device
+    ckpt = torch.load(tmp_path / "checkpoints" / "last.ckpt", weights_only=False)
+    states = [v for k, v in ckpt["callbacks"].items() if "PilotRunMetaCallback" in k]
+    assert states and states[0]["peak_gpu_memory_bytes"] is None
+
+    cb2 = PilotRunMetaCallback(out_dir=str(out), seed=2, batch_size_per_device=4,
+                               compute_dataset_counts=False)
+    trainer2, _ = _trainer(tmp_path, 6, [cb2])
+    trainer2.fit(TinyModule(), _loader(), _loader(),
+                 ckpt_path=str(tmp_path / "checkpoints" / "last.ckpt"))
+    meta2 = json.load(open(out / "run_meta.json"))
+    assert meta2["resumes"] == 1 and meta2["peak_gpu_memory_bytes"] is None
+    assert calls == []
