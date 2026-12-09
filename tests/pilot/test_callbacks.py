@@ -117,3 +117,26 @@ def test_secondary_metrics_filename(tmp_path):
     payload = json.load(open(out / "metrics_beam20_constrained.json"))
     assert payload["decoding"] == {"beam_width": 20, "constrained_decoding": True}
     assert not (out / "run_meta.json").exists()  # test-only runs never write run_meta
+
+
+def test_timing_callback_records_validation_and_steps(tmp_path):
+    from src.pilot.callbacks import PilotTimingCallback
+
+    out = tmp_path / "timing.json"
+    timing = PilotTimingCallback(out_path=str(out))
+    trainer = Trainer(
+        accelerator="cpu", devices=1, max_steps=6, accumulate_grad_batches=2,
+        callbacks=[timing], logger=False, enable_progress_bar=False,
+        enable_model_summary=False, enable_checkpointing=False, val_check_interval=4,
+        limit_val_batches=1, num_sanity_val_steps=1, default_root_dir=str(tmp_path),
+    )
+    trainer.fit(TinyModule(), _loader(), _loader())
+    data = json.loads(out.read_text())
+    assert data["optimizer_steps"] == 6 and data["global_step"] == 6
+    # val every 4 batches = every 2 optimizer steps; the sanity check is kept apart
+    assert data["validation_at_steps"] == [2, 4, 6]
+    assert len(data["validation_seconds"]) == 3
+    assert data["sanity_check_seconds"] is not None
+    assert data["optimizer_steps_per_sec"] > 0
+    assert data["train_seconds_without_validation"] <= data["fit_seconds"]
+    assert data["peak_gpu_memory_allocated_bytes"] is None  # CPU run

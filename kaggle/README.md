@@ -1,0 +1,89 @@
+# Kaggle notebooks for the pilot
+
+Two notebooks. Each is also stored as a percent-format `.py` file. The `.py` file is the
+source: after editing it, run `python kaggle/build_notebooks.py`.
+`tests/pilot/test_build_notebooks.py` checks that each `.ipynb` matches its `.py`.
+
+| Notebook | What it does |
+|---|---|
+| `00_prepare` (run once) | pinned install + `pytest tests/pilot`; Beauty via gdown; counts; flan-t5-xl item embeddings; RQ-KMeans SIDs (precision 32, seed 42); 1% bandwagon poisoned data (unpopular, seed 2) -> `/kaggle/working/prepared/` |
+| `01_train` (`RUN`, `MODE`) | `smoke`: about 300 optimizer steps and a timing/projection report. `full`: training with snapshots (resumable), primary + secondary evaluation, offline scorer, zip |
+
+Every notebook clones `REPO_URL` @ `BRANCH` (first code cell). It also checks that the GPU is a
+Tesla T4 and that the torch build has `sm_75`, and stops otherwise. It uses one GPU
+(`CUDA_VISIBLE_DEVICES=0`, `trainer.devices=1`), also on T4 x2.
+
+## Kaggle settings (every notebook)
+- **Accelerator: GPU T4 x2.** Do not use P100.
+- **Internet: on.** The notebooks need pip, GitHub, Google Drive (gdown) and Hugging Face.
+- Run with **Save Version -> Save & Run All (Commit)**. Kaggle keeps `/kaggle/working/` only
+  for committed versions, and a committed version can be attached as an input later.
+- Import a notebook: Kaggle -> Create -> New Notebook -> File -> Import Notebook -> upload
+  the `.ipynb` from this folder.
+
+## Order
+
+### 1. `00_prepare`
+- Inputs: none.
+- Commit it. Its runtime has not been measured. The flan-t5-xl download (about 11 GB) and the
+  embedding pass are the slow steps.
+- Check the log for: `pytest` passes; counts (users 22,363 / items 12,101 / interactions
+  198,502, or a `WARNING`); SID table shape `[4, 12101]`; manifest summary (`n_spam_users`
+  around 226, `target_strategy: unpopular`, `seed: 2`).
+- Output: `prepared/` (`data/beauty`, `data/beauty_spam_unpopular`, `beauty_emb.pt`,
+  `beauty_sid.pt`, `forget_manifest.json`, `versions.txt`, `PREPARED_OK.json`, `gpu_time.json`).
+
+### 2. `01_train`, `RUN="clean"`, `MODE="smoke"`
+- Inputs: **Add Input -> Your Work -> Notebooks -> `00_prepare`**.
+- Commit it, or run it interactively. It trains for 300 optimizer steps (3 validations,
+  one every 100 optimizer steps).
+- Download: `outputs/pilot/clean/smoke_report.json`. Send it back; `SNAPSHOT_EVERY_K` is
+  chosen from it (target 20-40 snapshots).
+
+### 3. `01_train`, `RUN="clean"`, `MODE="full"`, `SNAPSHOT_EVERY_K=<from step 2>`
+- Inputs: `00_prepare`.
+- Commit it. Training stops by itself `SAFETY_MARGIN_H` (0.75 h) before the 12 h session
+  limit if it has not finished.
+- **Resume:** open the notebook -> Edit -> **Add Input -> Your Work -> Notebooks ->
+  `01_train`** (the version that just ran). Remove any older `01_train` input of the same
+  RUN. Keep `00_prepare`. Do not change `RUN`, `MODE` or `SNAPSHOT_EVERY_K`. Then **Save &
+  Run All** again. The notebook copies `run/<RUN>/` and `outputs/pilot/<RUN>/` back and
+  continues from `last.ckpt` with the same `hydra.run.dir`. Repeat until the log shows
+  `TRAINING FINISHED`.
+- After training: primary evaluation -> `metrics.json`; **REPRODUCTION GATE PASS/FAIL**
+  (Recall@10 >= 0.045, NDCG@10 >= 0.024, beam 10, unconstrained); secondary evaluation
+  (beam 20, constrained) -> `metrics_beam20_constrained.json`; scorer -> `loss_traj.npz`,
+  `score_meta.json`. A stage is skipped when less than `MIN_STAGE_H` (1 h) is left. Rerun
+  with the same input procedure: stages that are already done are skipped.
+- Download: `pilot_clean.zip` (= `outputs/pilot/clean/`).
+
+### 4. Gate
+- **FAIL:** stop and report (CLAUDE.md). Do not run step 5.
+- **PASS:** continue.
+
+### 5. `01_train`, `RUN="poison_bandwagon_1pct"`, `MODE="full"`, same `SNAPSHOT_EVERY_K`
+- Inputs: `00_prepare` (plus the previous `01_train` version of this RUN when resuming).
+  Use a **separate copy of the notebook** (e.g. `01_train_poison`), so the clean run's
+  inputs and outputs stay apart. Resume works as in step 3.
+- Evaluation runs on the clean test split. It also reports SH@k / ASI@k for the target item
+  in the manifest. The scorer also writes `labels.csv`.
+- Download: `pilot_poison_bandwagon_1pct.zip`.
+
+## What to download at the end
+- `outputs/pilot/clean/` (via `pilot_clean.zip`): `run_meta.json`, `metrics.json`,
+  `metrics_beam20_constrained.json`, `gate.json`, `loss_traj.npz`, `score_meta.json`,
+  `smoke_report.json`, `gpu_time.json`.
+- `outputs/pilot/poison_bandwagon_1pct/` (via `pilot_poison_bandwagon_1pct.zip`): the same,
+  plus `labels.csv` and without `gate.json`.
+- Optional: `run/<RUN>/train.log` and the eval logs, if something looks wrong.
+
+## GPU quota
+Kaggle allows about 30 GPU hours per week. Every major cell prints the elapsed session time.
+`gpu_time.json` adds up the time over all sessions of a run, including resumed sessions.
+
+## Not verified here
+These notebooks were not run in the development container, which has no GPU, cannot reach
+Google Drive or Hugging Face, and has no Kaggle. Unknown until the first Kaggle run:
+- the archive layout and the dataset counts;
+- runtime and memory on a T4, including the beam-20 constrained evaluation;
+- whether the Kaggle image needs more packages than the pinned list.

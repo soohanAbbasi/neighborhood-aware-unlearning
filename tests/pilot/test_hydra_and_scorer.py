@@ -112,3 +112,12 @@ def test_scorer_end_to_end(tmp_path):
     meta = json.load(open(out_dir / "score_meta.json"))
     assert meta["num_windows"] == sum(len(s) - 1 for _, s in rows)
     assert [s["step"] for s in meta["snapshots"]] == [20, 40]
+
+
+def test_pilot_timing_callback_flag():
+    cfg = _compose("train", BASE + [
+        "+callbacks@callbacks.pilot_timing=pilot_timing",
+        "callbacks.pilot_timing.out_path=/tmp/timing.json",
+    ])
+    cb = hydra.utils.instantiate(cfg.callbacks.pilot_timing)
+    assert type(cb).__name__ == "PilotTimingCallback" and cb.out_path == "/tmp/timing.json"

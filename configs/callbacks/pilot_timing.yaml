@@ -1,0 +1,5 @@
+# Pilot: wall-clock timing of training and validation (used by the Kaggle smoke run).
+# Off by default. Enable with:
+#   +callbacks@callbacks.pilot_timing=pilot_timing callbacks.pilot_timing.out_path=<file.json>
+_target_: src.pilot.callbacks.PilotTimingCallback
+out_path: ???

@@ -223,3 +223,76 @@ class PilotRunMetaCallback(Callback):
             **environment_info(),
         }
         write_json(os.path.join(self.out_dir, self.run_meta_filename), payload)
+
+
+class PilotTimingCallback(Callback):
+    """Wall-clock timing for the Kaggle smoke run (read-only; touches nothing else).
+
+    Records the duration of every validation run during ``fit`` (the sanity check is
+    recorded separately), the training time without validation, the optimizer step count
+    and the peak GPU memory. Writes ``out_path`` (JSON) after every validation and at fit end.
+    """
+
+    def __init__(self, out_path: str) -> None:
+        self.out_path = out_path
+        self.fit_start: Optional[float] = None
+        self.fit_seconds: float = 0.0
+        self.start_step: int = 0
+        self.validation_seconds: list = []
+        self.validation_steps: list = []
+        self.sanity_check_seconds: Optional[float] = None
+        self._val_start: Optional[float] = None
+
+    def on_fit_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        self.fit_start = time.time()
+        self.start_step = int(trainer.global_step)
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+
+    def on_validation_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        self._val_start = time.time()
+
+    def on_validation_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        if self._val_start is None or trainer.state.fn != "fit":
+            return
+        duration = time.time() - self._val_start
+        self._val_start = None
+        if trainer.sanity_checking:
+            self.sanity_check_seconds = duration
+        else:
+            self.validation_seconds.append(duration)
+            self.validation_steps.append(int(trainer.global_step))
+        self._write(trainer)
+
+    def on_fit_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        self._write(trainer)
+
+    def summary(self, global_step: int) -> Dict[str, Any]:
+        """Timing summary; ``train_seconds`` excludes validation and the sanity check."""
+        fit_seconds = time.time() - self.fit_start if self.fit_start is not None else 0.0
+        val_total = float(sum(self.validation_seconds))
+        train_seconds = fit_seconds - val_total - float(self.sanity_check_seconds or 0.0)
+        steps = int(global_step) - self.start_step
+        peak_alloc = peak_reserved = None
+        if torch.cuda.is_available():
+            peak_alloc = int(torch.cuda.max_memory_allocated())
+            peak_reserved = int(torch.cuda.max_memory_reserved())
+        return {
+            "optimizer_steps": steps,
+            "global_step": int(global_step),
+            "fit_seconds": fit_seconds,
+            "train_seconds_without_validation": train_seconds,
+            "optimizer_steps_per_sec": steps / train_seconds if train_seconds > 0 else None,
+            "sanity_check_seconds": self.sanity_check_seconds,
+            "validation_seconds": list(self.validation_seconds),
+            "validation_at_steps": list(self.validation_steps),
+            "mean_validation_seconds": (
+                val_total / len(self.validation_seconds) if self.validation_seconds else None
+            ),
+            "peak_gpu_memory_allocated_bytes": peak_alloc,
+            "peak_gpu_memory_reserved_bytes": peak_reserved,
+        }
+
+    def _write(self, trainer: Trainer) -> None:
+        if trainer.is_global_zero:
+            write_json(self.out_path, self.summary(trainer.global_step))
