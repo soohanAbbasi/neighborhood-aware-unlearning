@@ -1,0 +1,186 @@
+/usr/local/lib/python3.13/dist-packages/nbformat/validator.py:434: MissingIDFieldWarning: Cell is missing an id field, this will become a hard error in future nbformat versions. You may want to use `normalize()` on your notebooks before validations (available since nbformat 5.1.4). Previous versions of nbformat are fixing this issue transparently, and will stop doing so in the future.
+  _validate(nbdict, ref, version, version_minor, relax_add_props)
+0.00s - Debugger warning: It seems that frozen modules are being used, which may
+0.00s - make the debugger miss breakpoints. Please pass -Xfrozen_modules=off
+0.00s - to python to disable frozen modules.
+0.00s - Note: Debugging will proceed. Set PYDEVD_DISABLE_FILE_VALIDATION=1 to disable this validation.
+0.00s - Debugger warning: It seems that frozen modules are being used, which may
+0.00s - make the debugger miss breakpoints. Please pass -Xfrozen_modules=off
+0.00s - to python to disable frozen modules.
+0.00s - Note: Debugging will proceed. Set PYDEVD_DISABLE_FILE_VALIDATION=1 to disable this validation.
+python          : 3.13.18
+torch           : 2.11.0+cpu | CUDA None
+GPU             : None
+torch arch list : []
+ACCELERATOR     : cpu
+CPU cores       : 4
+               total        used        free      shared  buff/cache   available
+Mem:              31           1          25           0           4          30
+Swap:              0           0           0
+
+CPU mode: T4 check skipped; embeddings and RQ-KMeans run on CPU (fp32).
+SESSION_LIMIT_H = 9.0 h, SAFETY_MARGIN_H = 0.75 h -> work is planned to end 8.25 h after the session start.
+REMINDER: check the session limit shown in the Kaggle UI (notebook editor, session/quota panel) and set SESSION_LIMIT_H in the first code cell if it differs.
+Cloning into '/tmp/nau'...
+Cloning into '/tmp/nau'...
+
+Cloning into '/tmp/nau'...
+commit: 8ce3c1c2ef4a0eb8fbbbea98945c227b700e2c24
+$ /usr/bin/python3 -m pip install -q --no-input -c /tmp/prepare_work/constraints.txt lightning==2.5.0 transformers==4.47.0 torchmetrics==1.0.3 hydra-core==1.3.2 hydra-colorlog==1.2.0 rootutils rich gdown pytest
+ ERROR: pip's dependency resolver does not currently take into account all the packages that are installed. This behaviour is the source of the following dependency conflicts.
+nilearn 0.14.1 requires packaging>=26.0.0, but you have packaging 24.2 which is incompatible.
+gradio-client 2.7.2 requires huggingface-hub<3.0,>=1.16.0, but you have huggingface-hub 0.36.2 which is incompatible.
+gradio 6.30.0 requires huggingface-hub<3.0,>=1.16.0, but you have huggingface-hub 0.36.2 which is incompatible.
+gradio 6.30.0 requires pillow<13.0,>=8.0, but you have pillow 13.0.0 which is incompatible.
+diffusers 0.42.0 requires huggingface-hub<3.0,>=1.32.0, but you have huggingface-hub 0.36.2 which is incompatible.
+
+missing imports -> installing: none
+$ /usr/bin/python3 -m pytest tests/pilot -q
+........................................................................ [ 93%]
+.....                                                                    [100%]
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.13/dist-packages/torchmetrics/utilities/imports.py:24
+../../usr/local/lib/python3.13/dist-packages/torchmetrics/utilities/imports.py:24
+  /usr/local/lib/python3.13/dist-packages/torchmetrics/utilities/imports.py:24: DeprecationWarning: distutils Version classes are deprecated. Use packaging.version instead.
+    _PYTHON_LOWER_3_8 = LooseVersion(_PYTHON_VERSION) < LooseVersion("3.8")
+
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:64
+  /usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:64: PyparsingDeprecationWarning: 'oneOf' deprecated - use 'one_of'
+    prop = Group((name + Suppress("=") + comma_separated(value)) | oneOf(_CONSTANTS))
+
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:85
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:85
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:85
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:85
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:85
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:85
+  /usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:85: PyparsingDeprecationWarning: 'parseString' deprecated - use 'parse_string'
+    parse = parser.parseString(pattern)
+
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:89
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:89
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:89
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:89
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:89
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:89
+  /usr/local/lib/python3.13/dist-packages/matplotlib/_fontconfig_pattern.py:89: PyparsingDeprecationWarning: 'resetCache' deprecated - use 'reset_cache'
+    parser.resetCache()
+
+../../usr/local/lib/python3.13/dist-packages/matplotlib/_mathtext.py:45
+  /usr/local/lib/python3.13/dist-packages/matplotlib/_mathtext.py:45: PyparsingDeprecationWarning: 'enablePackrat' deprecated - use 'enable_packrat'
+    ParserElement.enablePackrat()
+
+tests/pilot/test_callbacks.py: 10 warnings
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/utilities/_pytree.py:21: `isinstance(treespec, LeafSpec)` is deprecated, use `isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead.
+
+tests/pilot/test_callbacks.py::test_snapshots_every_k_steps_weights_only
+tests/pilot/test_callbacks.py::test_run_meta_and_metrics_and_resume
+tests/pilot/test_callbacks.py::test_run_meta_and_metrics_and_resume
+tests/pilot/test_callbacks.py::test_timing_callback_records_validation_and_steps
+tests/pilot/test_callbacks.py::test_timing_callback_no_gpu_memory_for_cpu_trainer_when_cuda_available
+tests/pilot/test_callbacks.py::test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available
+tests/pilot/test_callbacks.py::test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/trainer/connectors/data_connector.py:425: The 'train_dataloader' does not have many workers which may be a bottleneck. Consider increasing the value of the `num_workers` argument` to `num_workers=3` in the `DataLoader` to improve performance.
+
+tests/pilot/test_callbacks.py::test_snapshots_every_k_steps_weights_only
+tests/pilot/test_callbacks.py::test_run_meta_and_metrics_and_resume
+tests/pilot/test_callbacks.py::test_run_meta_and_metrics_and_resume
+tests/pilot/test_callbacks.py::test_timing_callback_records_validation_and_steps
+tests/pilot/test_callbacks.py::test_timing_callback_no_gpu_memory_for_cpu_trainer_when_cuda_available
+tests/pilot/test_callbacks.py::test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available
+tests/pilot/test_callbacks.py::test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/trainer/connectors/data_connector.py:425: The 'val_dataloader' does not have many workers which may be a bottleneck. Consider increasing the value of the `num_workers` argument` to `num_workers=3` in the `DataLoader` to improve performance.
+
+tests/pilot/test_callbacks.py::test_run_meta_and_metrics_and_resume
+tests/pilot/test_callbacks.py::test_secondary_metrics_filename
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/trainer/connectors/data_connector.py:425: The 'test_dataloader' does not have many workers which may be a bottleneck. Consider increasing the value of the `num_workers` argument` to `num_workers=3` in the `DataLoader` to improve performance.
+
+tests/pilot/test_callbacks.py::test_run_meta_and_metrics_and_resume
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/callbacks/model_checkpoint.py:654: Checkpoint directory /tmp/pytest-of-root/pytest-0/test_run_meta_and_metrics_and_0/checkpoints exists and is not empty.
+
+tests/pilot/test_callbacks.py::test_run_meta_and_metrics_and_resume
+tests/pilot/test_callbacks.py::test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/loops/training_epoch_loop.py:221: You're resuming from a checkpoint that ended before the epoch ended and your dataloader is not resumable. This can cause unreliable results if further training is done. Consider using an end-of-epoch checkpoint or make your dataloader resumable by implementing the `state_dict` / `load_state_dict` interface.
+
+tests/pilot/test_callbacks.py::test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available
+tests/pilot/test_callbacks.py::test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/trainer/setup.py:177: GPU available but not used. You can set it by doing `Trainer(accelerator='gpu')`.
+
+tests/pilot/test_callbacks.py::test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/callbacks/model_checkpoint.py:654: Checkpoint directory /tmp/pytest-of-root/pytest-0/test_run_meta_no_gpu_memory_fo0/checkpoints exists and is not empty.
+
+tests/pilot/test_callbacks.py::test_predict_progress_callback_counts_items
+  /usr/local/lib/python3.13/dist-packages/lightning/pytorch/trainer/connectors/data_connector.py:425: The 'predict_dataloader' does not have many workers which may be a bottleneck. Consider increasing the value of the `num_workers` argument` to `num_workers=3` in the `DataLoader` to improve performance.
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+77 passed, 49 warnings in 28.03s
+[done in 0.6 min] log: /tmp/prepare_work/logs/pytest.log
+[GPU time] install + tests: 0h02m15s elapsed in this session
+[GPU time] total recorded for 00_prepare: 0.04 h
+[GPU time] 8.21 h left before SESSION_LIMIT_H - SAFETY_MARGIN_H
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import sys;import papermill as pm;pm.execute_notebook("__notebook__.ipynb","__notebook__.ipynb",progress_bar=False,log_output=True,stdout_file=sys.stdout,stderr_file=sys.stderr,allow_errors=False,timeout=43200)
+                                      ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/dist-packages/papermill/execute.py", line 131, in execute_notebook
+    raise_for_execution_errors(nb, output_path)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/dist-packages/papermill/execute.py", line 251, in raise_for_execution_errors
+    raise error
+papermill.exceptions.PapermillExecutionError: 
+---------------------------------------------------------------------------
+Exception encountered at "In [6]":
+---------------------------------------------------------------------------
+FileURLRetrievalError                     Traceback (most recent call last)
+/usr/local/lib/python3.13/dist-packages/gdown/download.py in download(url, output, quiet, proxy, speed, use_cookies, verify, id, fuzzy, resume, format, user_agent, log_messages)
+    272         try:
+--> 273             url = get_url_from_gdrive_confirmation(res.text)
+    274         except FileURLRetrievalError as e:
+
+/usr/local/lib/python3.13/dist-packages/gdown/download.py in get_url_from_gdrive_confirmation(contents)
+     52             error = m.groups()[0]
+---> 53             raise FileURLRetrievalError(error)
+     54     if not url:
+
+FileURLRetrievalError: Too many users have viewed or downloaded this file recently. Please try accessing the file again later. If the file you are trying to access is particularly large or is shared with many people, it may take up to 24 hours to be able to view or download the file. If you still can't access a file after 24 hours, contact your domain administrator.
+
+During handling of the above exception, another exception occurred:
+
+FileURLRetrievalError                     Traceback (most recent call last)
+/tmp/ipykernel_16/1229882505.py in <cell line: 0>()
+      4 EXTRACTED = os.path.join(WORK, "grid_extracted")
+      5 os.makedirs(RAW, exist_ok=True)
+----> 6 archive = gdown.download(id=GDRIVE_FILE_ID, output=os.path.join(RAW, "grid_data"), quiet=False)
+      7 if archive is None:
+      8     raise RuntimeError("gdown download failed (Internet on? Google Drive quota?)")
+
+/usr/local/lib/python3.13/dist-packages/gdown/download.py in download(url, output, quiet, proxy, speed, use_cookies, verify, id, fuzzy, resume, format, user_agent, log_messages)
+    282                 url_origin,
+    283             )
+--> 284             raise FileURLRetrievalError(message)
+    285 
+    286     filename_from_url = None
+
+FileURLRetrievalError: Failed to retrieve file url:
+
+	Too many users have viewed or downloaded this file recently. Please
+	try accessing the file again later. If the file you are trying to
+	access is particularly large or is shared with many people, it may
+	take up to 24 hours to be able to view or download the file. If you
+	still can't access a file after 24 hours, contact your domain
+	administrator.
+
+You may still be able to access the file from the browser:
+
+	https://drive.google.com/uc?id=1B5_q_MT3GYxmHLrMK0-lAqgpbAuikKEz
+
+but Gdown can't. Please check connections and permissions.
+
+/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\|'
+  cells[i][c] = re.sub('\\\\\|', '|', cell)
+/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\_'
+  text = re.sub(r'_', '\_', text) # Escape underscores in display text
+[NbConvertApp] Converting notebook __notebook__.ipynb to notebook
+[NbConvertApp] Writing 45991 bytes to __notebook__.ipynb
+[NbConvertApp] Converting notebook __notebook__.ipynb to html
+[NbConvertApp] Writing 369225 bytes to __results__.html
