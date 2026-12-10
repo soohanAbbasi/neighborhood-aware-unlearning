@@ -12,7 +12,9 @@
 #
 # Steps:
 # 1. minimal pinned pip install (keeps Kaggle's torch), then `pytest tests/pilot -q`;
-# 2. download Beauty (GRID/P5 release) with gdown, fix folder names, print counts;
+# 2. Beauty data: by default the official McAuley Lab 2014 files (5-core reviews + metadata),
+#    preprocessed like P5 into the GRID TFRecord layout (`src/pilot/mcauley.py`); optional
+#    fallback: GRID's preprocessed archive from Google Drive (gdown). Print counts;
 # 3. item embeddings (flan-t5-xl, fp32) and RQ-KMeans semantic IDs (precision 32, seed 42);
 # 4. 1% bandwagon poisoned training data (target strategy `unpopular`, seed 2);
 # 5. save everything to `/kaggle/working/prepared/`.
@@ -20,13 +22,15 @@
 # %%
 # ---- Run parameters (scripts/kaggle_job.py push --set KEY=VALUE rewrites these lines) --
 ACCELERATOR = "gpu"      # "gpu" (Tesla T4, one GPU) or "cpu"
+DATA_SOURCE = "mcauley"  # "mcauley" (official 2014 files, P5 preprocessing) or "gdrive" (GRID archive)
+ITEM_TEXT_FORMAT = None  # item text for flan-t5-xl (mcauley only): set once GRID's format is known
 
 # %%
 # ---- Parameters -----------------------------------------------------------------------
 REPO_URL = "https://github.com/soohanAbbasi/neighborhood-aware-unlearning.git"
 BRANCH = "claude/trusting-johnson-pk088m"
 
-GDRIVE_FILE_ID = "1B5_q_MT3GYxmHLrMK0-lAqgpbAuikKEz"  # GRID preprocessed Amazon data
+GDRIVE_FILE_ID = "1B5_q_MT3GYxmHLrMK0-lAqgpbAuikKEz"  # GRID preprocessed Amazon data (fallback)
 DATASET_NAME = "beauty"
 POISON_STRATEGY = "unpopular"  # poison.sh default (CLAUDE.md)
 POISON_SEED = 2
@@ -44,6 +48,10 @@ PROGRESS_EVERY_N_BATCHES = 25  # embedding / SID inference: print items/min ever
 import json, os, platform, subprocess, sys, time
 
 assert ACCELERATOR in ("gpu", "cpu"), ACCELERATOR
+assert DATA_SOURCE in ("mcauley", "gdrive"), DATA_SOURCE
+if DATA_SOURCE == "mcauley" and not ITEM_TEXT_FORMAT:
+    raise ValueError("DATA_SOURCE='mcauley' needs ITEM_TEXT_FORMAT (the item text written to items/); "
+                     "it is not set yet. Use DATA_SOURCE='gdrive' or set ITEM_TEXT_FORMAT.")
 SESSION_T0 = time.time()
 SESSION_KEY = time.strftime("00_prepare_%Y%m%dT%H%M%S")
 if ACCELERATOR == "gpu":
@@ -164,54 +172,72 @@ run([PY, "-m", "pytest", "tests/pilot", "-q"], "pytest")
 gpu_time("install + tests")
 
 # %% [markdown]
-# ## 2. Download Beauty (gdown), fix folder names, print counts
+# ## 2. Beauty data -> GRID layout, print counts
 #
-# The GRID archive may name the splits `train/validation/test`; the repo reads
-# `training/evaluation/testing/items`. Missing canonical names are added as relative symlinks
-# in the extracted copy; the copy saved to `prepared/` contains real folders with the
-# canonical names (symlinks are not reliable in Kaggle outputs).
+# `DATA_SOURCE = "mcauley"` (default): download `reviews_Beauty_5.json.gz` and
+# `meta_Beauty.json.gz` from the McAuley Lab 2014 release, record URL, size and sha256, and run
+# P5's preprocessing (`src/pilot/mcauley.py`): chronological per-user order (stable tie-break),
+# P5's seed-2022 user shuffle and id assignment (0-based ids = P5 id - 1), leave-one-out
+# (`training` = all but last two, `evaluation` = all but last, `testing` = all). The script stops
+# unless the counts are exactly 22,363 users / 12,101 items / 198,502 interactions.
+#
+# `DATA_SOURCE = "gdrive"` (fallback): GRID's archive. It may name the splits
+# `train/validation/test`; missing canonical names are added as relative symlinks in the
+# extracted copy; the copy saved to `prepared/` has real folders with the canonical names.
 
 # %%
-import tarfile, zipfile, gdown
-
-RAW = os.path.join(WORK, "grid_raw")
-EXTRACTED = os.path.join(WORK, "grid_extracted")
-os.makedirs(RAW, exist_ok=True)
-archive = gdown.download(id=GDRIVE_FILE_ID, output=os.path.join(RAW, "grid_data"), quiet=False)
-if archive is None:
-    raise RuntimeError("gdown download failed (Internet on? Google Drive quota?)")
-
-def extract(path, dest):
-    if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path) as z:
-            z.extractall(dest)
-    elif tarfile.is_tarfile(path):
-        with tarfile.open(path) as t:
-            t.extractall(dest)
-    else:
-        raise RuntimeError(f"{path}: neither zip nor tar")
-
-if os.path.isdir(EXTRACTED):
-    shutil.rmtree(EXTRACTED)
-extract(archive, EXTRACTED)
-try:
-    found = ku.find_dataset_dir(EXTRACTED, DATASET_NAME)
-except FileNotFoundError:
-    # The archive may hold one archive per dataset: extract nested archives once.
-    for dirpath, _, files in os.walk(EXTRACTED):
-        for name in files:
-            p = os.path.join(dirpath, name)
-            if zipfile.is_zipfile(p) or tarfile.is_tarfile(p):
-                extract(p, dirpath)
-    found = ku.find_dataset_dir(EXTRACTED, DATASET_NAME)
-print("dataset folder in archive:", found)
-print("contents:", sorted(os.listdir(found)))
-print("split folders (canonical -> found):", ku.fix_split_names(found))
-
 D = os.path.join(PREP, "data", DATASET_NAME)
 if os.path.isdir(D):
     shutil.rmtree(D)
-print("copied:", ku.materialize_dataset(found, D))
+SOURCE_RECORD = {"data_source": DATA_SOURCE}
+
+if DATA_SOURCE == "mcauley":
+    RAW_MCAULEY = os.path.join(WORK, "mcauley_raw")
+    MCAULEY_REPORT = os.path.join(WORK, "mcauley_report.json")
+    run([PY, "-m", "src.pilot.mcauley", D, "--raw-dir", RAW_MCAULEY, "--download",
+         "--item-text", ITEM_TEXT_FORMAT, "--report", MCAULEY_REPORT], "mcauley_preprocess")
+    SOURCE_RECORD.update(ku.read_json(MCAULEY_REPORT))
+    for rec in SOURCE_RECORD["files"]:
+        print(f"{rec['file']}: {rec['size_bytes']:,} bytes  sha256 {rec['sha256']}  <- {rec['url']}")
+else:
+    import tarfile, zipfile, gdown
+
+    RAW = os.path.join(WORK, "grid_raw")
+    EXTRACTED = os.path.join(WORK, "grid_extracted")
+    os.makedirs(RAW, exist_ok=True)
+    archive = gdown.download(id=GDRIVE_FILE_ID, output=os.path.join(RAW, "grid_data"), quiet=False)
+    if archive is None:
+        raise RuntimeError("gdown download failed (Internet on? Google Drive quota?)")
+
+    def extract(path, dest):
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                z.extractall(dest)
+        elif tarfile.is_tarfile(path):
+            with tarfile.open(path) as t:
+                t.extractall(dest)
+        else:
+            raise RuntimeError(f"{path}: neither zip nor tar")
+
+    if os.path.isdir(EXTRACTED):
+        shutil.rmtree(EXTRACTED)
+    extract(archive, EXTRACTED)
+    try:
+        found = ku.find_dataset_dir(EXTRACTED, DATASET_NAME)
+    except FileNotFoundError:
+        # The archive may hold one archive per dataset: extract nested archives once.
+        for dirpath, _, files in os.walk(EXTRACTED):
+            for name in files:
+                p = os.path.join(dirpath, name)
+                if zipfile.is_zipfile(p) or tarfile.is_tarfile(p):
+                    extract(p, dirpath)
+        found = ku.find_dataset_dir(EXTRACTED, DATASET_NAME)
+    print("dataset folder in archive:", found)
+    print("contents:", sorted(os.listdir(found)))
+    print("split folders (canonical -> found):", ku.fix_split_names(found))
+    print("copied:", ku.materialize_dataset(found, D))
+    SOURCE_RECORD["files"] = [{"file": "grid_data", "url": f"https://drive.google.com/uc?id={GDRIVE_FILE_ID}",
+                               "size_bytes": os.path.getsize(archive)}]
 
 def dataset_counts(data_dir, sid_path=None):
     cmd = [PY, "-m", "src.pilot.data", data_dir] + (["--semantic_id_path", sid_path] if sid_path else [])
@@ -330,7 +356,12 @@ freeze = subprocess.run([PY, "-m", "pip", "freeze"], capture_output=True, text=T
 with open(os.path.join(PREP, "versions.txt"), "w") as f:
     f.write(f"# python {platform.python_version()}\n# torch {ENV['torch']} (CUDA {ENV['cuda']})\n")
     f.write(f"# accelerator {ACCELERATOR}\n# GPU {ENV['gpu']}\n# torch arch list {ENV['arch_list']}\n")
-    f.write(f"# repo {REPO_URL} @ {BRANCH} commit {GIT_COMMIT}\n\n{freeze}")
+    f.write(f"# repo {REPO_URL} @ {BRANCH} commit {GIT_COMMIT}\n")
+    f.write(f"# data source {DATA_SOURCE}" + (f" (item text format {ITEM_TEXT_FORMAT})" if DATA_SOURCE == "mcauley" else "") + "\n")
+    for rec in SOURCE_RECORD.get("files", []):
+        f.write(f"# data file {rec['file']} url {rec['url']} size_bytes {rec['size_bytes']} "
+                f"sha256 {rec.get('sha256', 'n/a')}\n")
+    f.write(f"\n{freeze}")
 
 marker = {
     "created": time.strftime("%Y-%m-%dT%H:%M:%S"),

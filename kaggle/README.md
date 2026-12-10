@@ -6,12 +6,28 @@ source: after editing it, run `python kaggle/build_notebooks.py`.
 
 | Notebook | What it does |
 |---|---|
-| `00_prepare` (run once) | pinned install + `pytest tests/pilot`; Beauty via gdown; counts; flan-t5-xl item embeddings; RQ-KMeans SIDs (precision 32, seed 42); 1% bandwagon poisoned data (unpopular, seed 2) -> `/kaggle/working/prepared/` |
+| `00_prepare` (run once) | pinned install + `pytest tests/pilot`; Beauty from the McAuley Lab 2014 files with P5 preprocessing (default) or GRID's Drive archive (`DATA_SOURCE="gdrive"`); counts; flan-t5-xl item embeddings; RQ-KMeans SIDs (precision 32, seed 42); 1% bandwagon poisoned data (unpopular, seed 2) -> `/kaggle/working/prepared/` |
 | `01_train` (`RUN`, `MODE`) | `smoke`: about 300 optimizer steps and a timing/projection report. `full`: training with snapshots (resumable), primary + secondary evaluation, offline scorer, zip |
 
 Every notebook clones `REPO_URL` @ `BRANCH` (first code cell). It also checks that the GPU is a
 Tesla T4 and that the torch build has `sm_75`, and stops otherwise. It uses one GPU
 (`CUDA_VISIBLE_DEVICES=0`, `trainer.devices=1`), also on T4 x2.
+
+## Data source (00_prepare)
+- **Default `DATA_SOURCE = "mcauley"`:** downloads `reviews_Beauty_5.json.gz` and
+  `meta_Beauty.json.gz` (https://cseweb.ucsd.edu/~jmcauley/datasets/amazon/links.html; files
+  on snap.stanford.edu), writes URL, size and sha256 of each into `prepared/versions.txt`, and
+  runs `src/pilot/mcauley.py`, a port of P5's `preprocess/data_preprocess_amazon.ipynb`:
+  per-user chronological order with a stable tie-break (file order), 5-core check, P5's
+  `random.seed(2022)` user shuffle and id assignment, 0-based ids (P5 id - 1), leave-one-out
+  (`training` = all but the last two items, `evaluation` = all but the last, `testing` = all).
+  It stops unless the counts are exactly 22,363 users / 12,101 items / 198,502 interactions
+  (checked in the development container on the real files: exact match, k-core filter a no-op).
+- **`ITEM_TEXT_FORMAT` must be set** for this source: the item text written to `items/`
+  (input of flan-t5-xl). GRID's format is not in GRID's or NAU's code; it will be copied from
+  GRID's archive once that can be downloaded. Until then the notebook stops with a message.
+- **Fallback `DATA_SOURCE = "gdrive"`:** GRID's preprocessed archive (Google Drive, gdown); it
+  can fail with Google's "Too many users have viewed or downloaded this file recently".
 
 ## CPU vs GPU
 - **`00_prepare` can run on CPU** (`ACCELERATOR = "cpu"` in its run-parameters cell, Kaggle
