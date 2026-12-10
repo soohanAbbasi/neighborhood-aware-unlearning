@@ -99,3 +99,28 @@ def test_find_file(tmp_path):
     (tmp_path / "a" / "x.json").write_text("{}")
     assert kj.find_file(str(tmp_path), "x.json") == str(tmp_path / "a" / "x.json")
     assert kj.find_file(str(tmp_path), "y.json") is None
+
+
+def test_sync_notebook_kaggle_metadata():
+    nb = {"cells": [], "metadata": {"kaggle": {"accelerator": "nvidiaTeslaT4", "isGpuEnabled": True,
+                                               "isInternetEnabled": True, "language": "python"}}}
+    cpu = kj.sync_notebook_kaggle_metadata(nb, {"enable_gpu": False, "enable_internet": True,
+                                                "machine_shape": ""})
+    assert cpu["metadata"]["kaggle"] == {"accelerator": "none", "isGpuEnabled": False,
+                                         "isInternetEnabled": True, "language": "python"}
+    gpu = kj.sync_notebook_kaggle_metadata(nb, {"enable_gpu": True, "machine_shape": "NvidiaTeslaT4"})
+    assert gpu["metadata"]["kaggle"]["accelerator"] == "nvidiaTeslaT4"
+    assert gpu["metadata"]["kaggle"]["isGpuEnabled"] is True
+    assert nb["metadata"]["kaggle"]["isGpuEnabled"] is True  # input not modified
+
+
+def test_merged_overrides_and_cpu_job_params():
+    assert kj.merged_overrides({"ACCELERATOR": "cpu"}, {}) == {"ACCELERATOR": "cpu"}
+    assert kj.merged_overrides({"ACCELERATOR": "cpu"}, {"ACCELERATOR": "gpu"}) == {"ACCELERATOR": "gpu"}
+    assert kj.load_job_params("00_prepare_cpu") == {"ACCELERATOR": "cpu"}
+    assert kj.load_job_params("00_prepare") == {}
+    with open(os.path.join(REPO_ROOT, "kaggle", "jobs", "00_prepare_cpu", "00_prepare.ipynb")) as f:
+        nb = json.load(f)
+    out = kj.apply_overrides(nb, kj.load_job_params("00_prepare_cpu"))
+    code = "".join("".join(c["source"]) for c in out["cells"] if c["cell_type"] == "code")
+    assert "ACCELERATOR = 'cpu'" in code

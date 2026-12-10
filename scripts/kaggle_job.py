@@ -11,7 +11,10 @@
 A job is a folder ``kaggle/jobs/<job>/`` with ``kernel-metadata.json`` and the notebook named
 in its ``code_file`` (written by ``kaggle/build_notebooks.py``). ``push`` uploads a staged copy
 of that folder; ``--set KEY=VALUE`` rewrites a top-level ``KEY = ...`` assignment in the
-notebook's code cells in that copy only (the repository files are not changed).
+notebook's code cells in that copy only (the repository files are not changed). An optional
+``job_params.json`` in the job folder gives default ``--set`` values (e.g. the CPU variant
+``00_prepare_cpu`` sets ``ACCELERATOR="cpu"``); ``--set`` on the command line wins. The
+notebook's own ``metadata.kaggle`` (GPU/internet flags) is made to match the job metadata.
 
 Authentication is left to the ``kaggle`` CLI (e.g. the KAGGLE_API_TOKEN environment
 variable). This script never reads, prints or stores credentials.
@@ -99,6 +102,26 @@ def apply_overrides(notebook: Dict, overrides: Dict[str, object]) -> Dict:
     if remaining:
         raise KeyError(f"parameters not found in the notebook: {sorted(remaining)}")
     return nb
+
+
+def sync_notebook_kaggle_metadata(notebook: Dict, meta: Dict) -> Dict:
+    """Return a copy of ``notebook`` whose ``metadata.kaggle`` matches the job's
+    ``kernel-metadata.json`` (GPU on/off, accelerator, internet)."""
+    nb = json.loads(json.dumps(notebook))
+    gpu = bool(meta.get("enable_gpu"))
+    kaggle_meta = nb.setdefault("metadata", {}).setdefault("kaggle", {})
+    kaggle_meta["isGpuEnabled"] = gpu
+    kaggle_meta["isInternetEnabled"] = bool(meta.get("enable_internet", True))
+    shape = meta.get("machine_shape") or ""
+    kaggle_meta["accelerator"] = (shape[:1].lower() + shape[1:]) if (gpu and shape) else "none"
+    return nb
+
+
+def merged_overrides(job_params: Dict[str, object], cli: Dict[str, object]) -> Dict[str, object]:
+    """Job defaults from ``job_params.json`` updated by command-line ``--set`` values."""
+    out = dict(job_params)
+    out.update(cli)
+    return out
 
 
 def classify_status(status: str) -> str:
@@ -221,9 +244,17 @@ def kaggle_cli(args: List[str], capture: bool = True) -> subprocess.CompletedPro
     return subprocess.run(cmd + args, capture_output=capture, text=True)
 
 
+def load_job_params(job: str) -> Dict[str, object]:
+    path = os.path.join(job_dir(job), "job_params.json")
+    if not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def cmd_push(job: str, sets: List[str], no_run: bool = False) -> int:
     meta = load_meta(job)
-    overrides = parse_set_args(sets)
+    overrides = merged_overrides(load_job_params(job), parse_set_args(sets))
     with tempfile.TemporaryDirectory(prefix=f"kaggle_{job}_") as stage:
         shutil.copy2(os.path.join(job_dir(job), "kernel-metadata.json"), stage)
         with open(os.path.join(job_dir(job), meta["code_file"]), encoding="utf-8") as f:
@@ -231,6 +262,7 @@ def cmd_push(job: str, sets: List[str], no_run: bool = False) -> int:
         if overrides:
             nb = apply_overrides(nb, overrides)
             print("parameter overrides:", overrides)
+        nb = sync_notebook_kaggle_metadata(nb, meta)
         with open(os.path.join(stage, meta["code_file"]), "w", encoding="utf-8") as f:
             json.dump(nb, f, indent=1, ensure_ascii=False)
         args = ["kernels", "push", "-p", stage]
@@ -238,7 +270,7 @@ def cmd_push(job: str, sets: List[str], no_run: bool = False) -> int:
             args += ["--accelerator", meta["machine_shape"]]
         if no_run:
             args.append("--no-run")
-        print(f"pushing {meta['id']} (accelerator={meta.get('machine_shape')}, "
+        print(f"pushing {meta['id']} (accelerator={meta.get('machine_shape') or 'none (CPU)'}, "
               f"internet={meta.get('enable_internet')}, sources={meta.get('kernel_sources')})")
         r = kaggle_cli(args)
     print(r.stdout.strip())
@@ -334,7 +366,7 @@ def cmd_summary(job: str) -> int:
     log_text = read_log(job)
     root = results_dir(job)
     print(f"== summary: {job} ({os.path.relpath(root, REPO_ROOT)}) ==")
-    if job == "00_prepare":
+    if job.startswith("00_prepare"):
         path = find_file(root, "PREPARED_OK.json")
         prepared = None
         if path:

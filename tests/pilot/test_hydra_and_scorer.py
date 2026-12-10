@@ -121,3 +121,43 @@ def test_pilot_timing_callback_flag():
     ])
     cb = hydra.utils.instantiate(cfg.callbacks.pilot_timing)
     assert type(cb).__name__ == "PilotTimingCallback" and cb.out_path == "/tmp/timing.json"
+
+
+CPU_PROGRESS = ["trainer.accelerator=cpu",
+                "+callbacks.pilot_progress._target_=src.pilot.callbacks.PilotPredictProgressCallback",
+                "+callbacks.pilot_progress.every_n_batches=25",
+                "+callbacks.pilot_progress.total_items=12101"]
+
+
+@pytest.mark.parametrize("config_name,overrides", [
+    ("inference", ["experiment=sem_embeds_inference_flat", "data_dir=/tmp/d", "trainer.devices=1",
+                   "callbacks.pickle_writer.should_merge_files_on_main=false"] + CPU_PROGRESS),
+    ("inference", ["experiment=rkmeans_inference_flat", "data_dir=/tmp/d", "embedding_path=/tmp/e.pt",
+                   "embedding_dim=2048", "num_hierarchies=3", "codebook_width=256",
+                   "trainer.devices=1", "trainer.precision=32", "ckpt_path=/tmp/c.ckpt",
+                   "callbacks.pickle_writer.should_merge_files_on_main=false"] + CPU_PROGRESS),
+    ("train", ["experiment=rkmeans_train_flat", "data_dir=/tmp/d", "embedding_path=/tmp/e.pt",
+               "embedding_dim=2048", "num_hierarchies=3", "codebook_width=256", "trainer.devices=1",
+               "trainer.precision=32", "trainer.accelerator=cpu", "trainer.strategy=auto",
+               "trainer.sync_batchnorm=false", "++should_skip_retry=True"]),
+])
+def test_00_prepare_cpu_overrides_compose(config_name, overrides):
+    """The CPU-mode overrides used by kaggle/00_prepare.py compose, and the trainer and the
+    progress callback instantiate on CPU (fp32, one device)."""
+    from hydra.utils import instantiate
+
+    from src.utils import instantiate_callbacks
+
+    cfg = _compose(config_name, overrides)
+    assert cfg.trainer.accelerator == "cpu" and cfg.trainer.devices == 1
+    assert str(cfg.trainer.precision) == "32"
+    trainer_cfg = OmegaConf.to_container(cfg.trainer, resolve=False)
+    trainer_cfg.pop("profiler", None)
+    trainer_cfg.pop("default_root_dir", None)
+    if isinstance(trainer_cfg.get("strategy"), dict):  # explicit DDPStrategy is not used here
+        trainer_cfg["strategy"] = "auto"
+    trainer = instantiate(trainer_cfg, logger=False, enable_checkpointing=False)
+    assert trainer.accelerator.__class__.__name__ == "CPUAccelerator"
+    if "pilot_progress" in cfg.callbacks:
+        cbs = instantiate_callbacks(OmegaConf.create({"p": cfg.callbacks.pilot_progress}))
+        assert cbs[0].total_items == 12101 and cbs[0].every_n_batches == 25

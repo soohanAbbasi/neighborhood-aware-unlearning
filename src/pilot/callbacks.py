@@ -315,3 +315,70 @@ class PilotTimingCallback(Callback):
     def _write(self, trainer: Trainer) -> None:
         if trainer.is_global_zero:
             write_json(self.out_path, self.summary(trainer.global_step))
+
+
+def batch_num_items(batch: Any) -> int:
+    """Number of items in a predict batch: ``ItemData.item_ids``, a tensor, a dict of
+    tensors/lists, a collated list of batched tensors, or a plain list.
+    Returns 0 if it cannot be determined."""
+    item_ids = getattr(batch, "item_ids", None)
+    if item_ids is not None:
+        return len(item_ids)
+    if isinstance(batch, torch.Tensor):
+        return int(batch.shape[0]) if batch.dim() > 0 else 1
+    if isinstance(batch, dict):
+        for value in batch.values():
+            n = batch_num_items(value)
+            if n:
+                return n
+        return 0
+    if isinstance(batch, (list, tuple)):
+        # A collated list such as [features, labels] holds batched tensors.
+        if batch and isinstance(batch[0], torch.Tensor) and batch[0].dim() > 0:
+            return int(batch[0].shape[0])
+        return len(batch)
+    return 0
+
+
+def format_progress(items: int, seconds: float, total: Optional[int] = None) -> str:
+    """``[progress] 512 items (4.2%) in 3.0 min, 170.7 items/min, ETA 68.0 min``."""
+    rate = items / (seconds / 60.0) if seconds > 0 else 0.0
+    msg = f"[progress] {items} items"
+    if total:
+        msg += f" ({100.0 * items / total:.1f}%)"
+    msg += f" in {seconds / 60.0:.1f} min, {rate:.1f} items/min"
+    if total and rate > 0:
+        msg += f", ETA {max(total - items, 0) / rate:.1f} min"
+    return msg
+
+
+class PilotPredictProgressCallback(Callback):
+    """Prints items processed and items/min during ``trainer.predict`` (read-only).
+
+    Enabled only through a Hydra flag, e.g.
+    ``+callbacks.pilot_progress._target_=src.pilot.callbacks.PilotPredictProgressCallback``.
+    A line is printed every ``every_n_batches`` batches and at the end.
+    """
+
+    def __init__(self, every_n_batches: int = 50, total_items: Optional[int] = None) -> None:
+        self.every_n_batches = max(int(every_n_batches), 1)
+        self.total_items = int(total_items) if total_items else None
+        self.items = 0
+        self.batches = 0
+        self.start: Optional[float] = None
+
+    def on_predict_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        self.items, self.batches, self.start = 0, 0, time.time()
+        print(f"[progress] predict started (total items: {self.total_items or 'unknown'})", flush=True)
+
+    def on_predict_batch_end(self, trainer: Trainer, pl_module: LightningModule, outputs: Any,
+                             batch: Any, batch_idx: int, dataloader_idx: int = 0) -> None:
+        self.items += batch_num_items(batch)
+        self.batches += 1
+        if self.batches % self.every_n_batches == 0:
+            print(format_progress(self.items, time.time() - (self.start or time.time()),
+                                  self.total_items), flush=True)
+
+    def on_predict_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        print(format_progress(self.items, time.time() - (self.start or time.time()),
+                              self.total_items) + " (done)", flush=True)

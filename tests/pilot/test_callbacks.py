@@ -201,3 +201,41 @@ def test_run_meta_no_gpu_memory_for_cpu_trainer_when_cuda_available(tmp_path, mo
     meta2 = json.load(open(out / "run_meta.json"))
     assert meta2["resumes"] == 1 and meta2["peak_gpu_memory_bytes"] is None
     assert calls == []
+
+
+def test_batch_num_items_and_format_progress():
+    from types import SimpleNamespace
+
+    from src.pilot.callbacks import batch_num_items, format_progress
+
+    assert batch_num_items(SimpleNamespace(item_ids=[1, 2, 3])) == 3
+    assert batch_num_items(torch.zeros(5, 2)) == 5
+    assert batch_num_items({"a": torch.zeros(4)}) == 4
+    assert batch_num_items([0, 1]) == 2
+    assert batch_num_items([torch.zeros(6, 2), torch.zeros(6)]) == 6
+    assert batch_num_items(object()) == 0
+    msg = format_progress(100, 120.0, total=400)
+    assert msg == "[progress] 100 items (25.0%) in 2.0 min, 50.0 items/min, ETA 6.0 min"
+    assert format_progress(0, 0.0) == "[progress] 0 items in 0.0 min, 0.0 items/min"
+
+
+def test_predict_progress_callback_counts_items(capsys):
+    from src.pilot.callbacks import PilotPredictProgressCallback
+
+    class Tiny(LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(2, 1)
+
+        def predict_step(self, batch, batch_idx):
+            return self.lin(batch[0])
+
+    loader = DataLoader(TensorDataset(torch.zeros(10, 2)), batch_size=4)
+    cb = PilotPredictProgressCallback(every_n_batches=2, total_items=10)
+    trainer = Trainer(accelerator="cpu", devices=1, logger=False, enable_progress_bar=False,
+                      enable_checkpointing=False, callbacks=[cb])
+    trainer.predict(Tiny(), loader)
+    out = capsys.readouterr().out
+    assert cb.items == 10 and cb.batches == 3
+    assert "[progress] 8 items (80.0%)" in out
+    assert "[progress] 10 items (100.0%)" in out and "(done)" in out

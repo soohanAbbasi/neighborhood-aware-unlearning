@@ -3,7 +3,10 @@
 #
 # Pilot: code-level poisoning detection for TIGER (see `CLAUDE.md` and `PLAN.md` in the repo).
 #
-# **Kaggle settings:** Accelerator = **GPU T4 x2** (only one GPU is used), Internet = **on**.
+# **Kaggle settings:** Accelerator = **GPU T4 x2** (only one GPU is used) with
+# `ACCELERATOR = "gpu"`, or **None** (CPU) with `ACCELERATOR = "cpu"`; Internet = **on**.
+# In CPU mode the T4 check is skipped and the item embeddings (flan-t5-xl) and RQ-KMeans run
+# on CPU in fp32 (`trainer.accelerator=cpu`); outputs have the same format and location.
 # Run with **Save Version -> Save & Run All (Commit)** so that `/kaggle/working/prepared/`
 # is kept as the notebook output.
 #
@@ -13,6 +16,10 @@
 # 3. item embeddings (flan-t5-xl, fp32) and RQ-KMeans semantic IDs (precision 32, seed 42);
 # 4. 1% bandwagon poisoned training data (target strategy `unpopular`, seed 2);
 # 5. save everything to `/kaggle/working/prepared/`.
+
+# %%
+# ---- Run parameters (scripts/kaggle_job.py push --set KEY=VALUE rewrites these lines) --
+ACCELERATOR = "gpu"      # "gpu" (Tesla T4, one GPU) or "cpu"
 
 # %%
 # ---- Parameters -----------------------------------------------------------------------
@@ -30,14 +37,19 @@ PREP = "/kaggle/working/prepared"      # notebook output -> Kaggle Dataset input
 
 SESSION_LIMIT_H = 9.0    # Kaggle session limit in hours: check the value shown in the Kaggle UI
 SAFETY_MARGIN_H = 0.75   # plan to finish this long before the limit (saving the output takes time)
+PROGRESS_EVERY_N_BATCHES = 25  # embedding / SID inference: print items/min every N batches
 
 # %%
-# ---- Environment check: fail early unless the GPU is a T4 with sm_75 kernels ----------
+# ---- Environment check: GPU mode fails early unless the GPU is a T4 with sm_75 kernels -
 import json, os, platform, subprocess, sys, time
 
+assert ACCELERATOR in ("gpu", "cpu"), ACCELERATOR
 SESSION_T0 = time.time()
 SESSION_KEY = time.strftime("00_prepare_%Y%m%dT%H%M%S")
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # single GPU, also on T4 x2 (trainer.devices=1)
+if ACCELERATOR == "gpu":
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # single GPU, also on T4 x2 (trainer.devices=1)
+else:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""   # CPU only, even if a GPU is attached
 
 _probe = subprocess.run(
     [sys.executable, "-c",
@@ -53,14 +65,21 @@ print("python          :", platform.python_version())
 print("torch           :", ENV["torch"], "| CUDA", ENV["cuda"])
 print("GPU             :", ENV["gpu"])
 print("torch arch list :", ENV["arch_list"])
-if not ENV["gpu"]:
+print("ACCELERATOR     :", ACCELERATOR)
+if ACCELERATOR == "cpu":
+    _mem = subprocess.run(["free", "-g"], capture_output=True, text=True).stdout
+    print("CPU cores       :", os.cpu_count())
+    print(_mem)
+    print("CPU mode: T4 check skipped; embeddings and RQ-KMeans run on CPU (fp32).")
+elif not ENV["gpu"]:
     raise RuntimeError("No CUDA GPU visible. Settings -> Accelerator -> 'GPU T4 x2', then restart.")
-if "T4" not in ENV["gpu"]:
+if ACCELERATOR == "gpu" and "T4" not in ENV["gpu"]:
     raise RuntimeError(f"GPU is '{ENV['gpu']}', not a Tesla T4. This pilot targets T4 only "
                        "(do not use P100). Settings -> Accelerator -> 'GPU T4 x2'.")
-if "sm_75" not in ENV["arch_list"]:
+if ACCELERATOR == "gpu" and "sm_75" not in ENV["arch_list"]:
     raise RuntimeError(f"This torch build has no sm_75 kernels ({ENV['arch_list']}); it cannot run on a T4.")
-print("OK: Tesla T4 with sm_75 kernels.")
+if ACCELERATOR == "gpu":
+    print("OK: Tesla T4 with sm_75 kernels.")
 print(f"SESSION_LIMIT_H = {SESSION_LIMIT_H} h, SAFETY_MARGIN_H = {SAFETY_MARGIN_H} h "
       f"-> work is planned to end {SESSION_LIMIT_H - SAFETY_MARGIN_H:.2f} h after the session start.")
 print("REMINDER: check the session limit shown in the Kaggle UI (notebook editor, session/quota "
@@ -95,7 +114,7 @@ NEEDED_IMPORTS = {"tensorflow": "tensorflow-cpu==2.18.0", "google.cloud.bigquery
 
 from src.pilot import kaggle_utils as ku  # standard library only at import time
 
-if not ku.torch_is_usable(ENV["torch"]) or not ENV["cuda_available"]:
+if not ku.torch_is_usable(ENV["torch"]) or (ACCELERATOR == "gpu" and not ENV["cuda_available"]):
     raise RuntimeError(f"Kaggle torch {ENV['torch']} is too old or has no CUDA; PLAN.md §g needs >= 2.4.")
 CONSTRAINTS = os.path.join(WORK, "constraints.txt")
 os.makedirs(WORK, exist_ok=True)
@@ -236,16 +255,27 @@ EMB_RUN = os.path.join(WORK, "embeddings")
 SID_RUN = os.path.join(WORK, "sid_rkmeans")
 os.makedirs(os.path.join(EMB_RUN, "pickle"), exist_ok=True)
 
+# CPU mode: only the accelerator changes (batch size 8 and fp32 as configured; fits in ~30 GB RAM).
+ACCEL_OVERRIDES = ["trainer.accelerator=cpu"] if ACCELERATOR == "cpu" else []
+N_ITEMS = int(HEAD_CLEAN["items"])
+
+def progress_overrides(total_items):
+    """Read-only callback that prints items processed and items/min during prediction."""
+    return ["+callbacks.pilot_progress._target_=src.pilot.callbacks.PilotPredictProgressCallback",
+            f"+callbacks.pilot_progress.every_n_batches={PROGRESS_EVERY_N_BATCHES}",
+            f"+callbacks.pilot_progress.total_items={total_items}"]
+
 run([PY, "-m", "src.inference", "experiment=sem_embeds_inference_flat", f"data_dir={D}",
      f"hydra.run.dir={EMB_RUN}", "callbacks.pickle_writer.should_merge_files_on_main=false",
-     "trainer.devices=1"], "embed_items")
+     "trainer.devices=1", *ACCEL_OVERRIDES, *progress_overrides(N_ITEMS)], "embed_items")
 run([PY, "-m", "scripts.merge_predictions", "embeddings", os.path.join(EMB_RUN, "pickle"), EMB],
     "merge_embeddings")
 gpu_time("item embeddings")
 
 # %%
 SID_COMMON = [f"data_dir={D}", f"embedding_path='{EMB}'", "embedding_dim=2048",
-              "num_hierarchies=3", "codebook_width=256", "trainer.devices=1", "trainer.precision=32"]
+              "num_hierarchies=3", "codebook_width=256", "trainer.devices=1", "trainer.precision=32",
+              *ACCEL_OVERRIDES]
 run([PY, "-m", "src.train", "experiment=rkmeans_train_flat", *SID_COMMON,
      "trainer.strategy=auto", "trainer.sync_batchnorm=false", "++should_skip_retry=True",
      f"hydra.run.dir={SID_RUN}/train",
@@ -256,7 +286,8 @@ print("RQ-KMeans checkpoint:", RK_CKPT)
 os.makedirs(f"{SID_RUN}/infer/pickle", exist_ok=True)
 run([PY, "-m", "src.inference", "experiment=rkmeans_inference_flat", *SID_COMMON,
      f"ckpt_path='{RK_CKPT}'", f"hydra.run.dir={SID_RUN}/infer",
-     "callbacks.pickle_writer.should_merge_files_on_main=false"], "rkmeans_inference")
+     "callbacks.pickle_writer.should_merge_files_on_main=false", *progress_overrides(N_ITEMS)],
+    "rkmeans_inference")
 run([PY, "-m", "scripts.merge_predictions", "sids", f"{SID_RUN}/infer/pickle", SID], "merge_sids")
 
 COUNTS_CLEAN = dataset_counts(D, SID)
@@ -298,7 +329,7 @@ gpu_time("poisoning")
 freeze = subprocess.run([PY, "-m", "pip", "freeze"], capture_output=True, text=True).stdout
 with open(os.path.join(PREP, "versions.txt"), "w") as f:
     f.write(f"# python {platform.python_version()}\n# torch {ENV['torch']} (CUDA {ENV['cuda']})\n")
-    f.write(f"# GPU {ENV['gpu']}\n# torch arch list {ENV['arch_list']}\n")
+    f.write(f"# accelerator {ACCELERATOR}\n# GPU {ENV['gpu']}\n# torch arch list {ENV['arch_list']}\n")
     f.write(f"# repo {REPO_URL} @ {BRANCH} commit {GIT_COMMIT}\n\n{freeze}")
 
 marker = {

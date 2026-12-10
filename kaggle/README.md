@@ -13,8 +13,22 @@ Every notebook clones `REPO_URL` @ `BRANCH` (first code cell). It also checks th
 Tesla T4 and that the torch build has `sm_75`, and stops otherwise. It uses one GPU
 (`CUDA_VISIBLE_DEVICES=0`, `trainer.devices=1`), also on T4 x2.
 
+## CPU vs GPU
+- **`00_prepare` can run on CPU** (`ACCELERATOR = "cpu"` in its run-parameters cell, Kaggle
+  accelerator **None**). The T4 check is skipped; flan-t5-xl embeddings and RQ-KMeans run on
+  CPU in fp32 (`trainer.accelerator=cpu`, repo batch sizes unchanged, i.e. 8 for the
+  embeddings, within ~30 GB RAM). Embedding and SID inference print `[progress] ... items/min`
+  lines. Outputs (`prepared/`) have the same files, format and location as in GPU mode.
+  `gpu_time.json` then records CPU session time (the file name is kept).
+  The CPU runtime of the embedding pass has not been measured; check the first
+  `[progress]` lines for the ETA.
+  The SIDs are not guaranteed to equal a GPU run's: k-means++ draws from the CPU random
+  generator instead of the CUDA one (same seed 42), and fp32 sums can differ slightly.
+  `01_train` reads whatever `00_prepare` produced.
+- **`01_train` needs a GPU (Tesla T4).** It stops if none is found.
+
 ## Kaggle settings (every notebook)
-- **Accelerator: GPU T4 x2.** Do not use P100.
+- **Accelerator: GPU T4 x2** (`00_prepare` in CPU mode: None). Do not use P100.
 - **Internet: on.** The notebooks need pip, GitHub, Google Drive (gdown) and Hugging Face.
 - **Session limit:** `SESSION_LIMIT_H` in the first code cell (default 9.0 h). Check the limit
   shown in the Kaggle UI and change it if it differs. Work is planned to end
@@ -28,12 +42,16 @@ Tesla T4 and that the torch build has `sm_75`, and stops otherwise. It uses one 
 ## Kaggle CLI (alternative to importing notebooks by hand)
 `kaggle/jobs/<job>/` holds `kernel-metadata.json` and a copy of the notebook (written by
 `build_notebooks.py`). Metadata: private, `enable_gpu`, `enable_internet`,
-`machine_shape: NvidiaTeslaT4` (also passed as `kaggle kernels push --accelerator`).
+`machine_shape: NvidiaTeslaT4` (also passed as `kaggle kernels push --accelerator`; the CLI
+help calls this shape "GPU T4 x2"; there is no single-T4 shape, the notebooks use one GPU).
 `01_train` lists `abbasi110/sidsec-00-prepare` in `kernel_sources`.
+`kaggle/jobs/00_prepare_cpu/` is the CPU variant of the same kernel (`enable_gpu: false`, no
+accelerator, internet on); its `job_params.json` sets `ACCELERATOR="cpu"`.
+The CLI cannot cancel a running or queued version: cancel it in the Kaggle UI.
 
 Needs `pip install kaggle` and `KAGGLE_API_TOKEN` in the environment.
 ```
-python scripts/kaggle_job.py push 00_prepare
+python scripts/kaggle_job.py push 00_prepare        # or: push 00_prepare_cpu
 python scripts/kaggle_job.py wait 00_prepare        # polls every 5 min until complete/error
 python scripts/kaggle_job.py fetch 00_prepare       # outputs + log -> results/kaggle/00_prepare/, then summary
 python scripts/kaggle_job.py push 01_train --set RUN=clean --set MODE=smoke

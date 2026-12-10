@@ -2,8 +2,8 @@
 
     python kaggle/build_notebooks.py          # writes kaggle/<name>.ipynb for every kaggle/0*.py
 
-If ``kaggle/jobs/<name>/`` exists (a Kaggle CLI job folder, see scripts/kaggle_job.py), the
-same notebook is also written to ``kaggle/jobs/<name>/<name>.ipynb``.
+For every Kaggle CLI job folder ``kaggle/jobs/<name>/`` or ``kaggle/jobs/<name>_<variant>/``
+(see scripts/kaggle_job.py), the same notebook is also written there as ``<name>.ipynb``.
 
 Cells start with ``# %%`` (code) or ``# %% [markdown]`` (markdown; each line starts with
 ``#``). Edit the .py file, then rebuild; tests/pilot/test_build_notebooks.py checks that the
@@ -85,9 +85,10 @@ def output_paths(py: str) -> List[str]:
     """Notebook paths written for one ``kaggle/<name>.py`` source."""
     name = os.path.splitext(os.path.basename(py))[0]
     outs = [py[:-3] + ".ipynb"]
-    job_dir = os.path.join(os.path.dirname(py), "jobs", name)
-    if os.path.isdir(job_dir):
-        outs.append(os.path.join(job_dir, name + ".ipynb"))
+    jobs = os.path.join(os.path.dirname(py), "jobs")
+    for job_dir in sorted(glob.glob(os.path.join(jobs, name)) + glob.glob(os.path.join(jobs, name + "_*"))):
+        if os.path.isdir(job_dir):
+            outs.append(os.path.join(job_dir, name + ".ipynb"))
     return outs
 
 

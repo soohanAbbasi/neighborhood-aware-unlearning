@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 
+import pytest
+
 from tests.pilot.conftest import REPO_ROOT
 
 _spec = importlib.util.spec_from_file_location(
@@ -40,17 +42,34 @@ def test_notebooks_in_sync_with_py_sources():
         compile(open(py, encoding="utf-8").read(), py, "exec")
 
 
-def test_job_folders_have_notebook_and_metadata():
-    for name in ("00_prepare", "01_train"):
-        job = os.path.join(REPO_ROOT, "kaggle", "jobs", name)
-        outs = bn.output_paths(os.path.join(REPO_ROOT, "kaggle", name + ".py"))
-        assert os.path.join(job, name + ".ipynb") in outs
-        with open(os.path.join(job, "kernel-metadata.json"), encoding="utf-8") as f:
-            meta = json.load(f)
-        assert meta["code_file"] == name + ".ipynb"
-        assert meta["kernel_type"] == "notebook" and meta["language"] == "python"
-        assert meta["enable_gpu"] is True and meta["enable_internet"] is True
-        assert meta["machine_shape"] == "NvidiaTeslaT4" and meta["is_private"] is True
+@pytest.mark.parametrize("job,name,gpu", [("00_prepare", "00_prepare", True),
+                                          ("00_prepare_cpu", "00_prepare", False),
+                                          ("01_train", "01_train", True)])
+def test_job_folders_have_notebook_and_metadata(job, name, gpu):
+    job_dir = os.path.join(REPO_ROOT, "kaggle", "jobs", job)
+    outs = bn.output_paths(os.path.join(REPO_ROOT, "kaggle", name + ".py"))
+    assert os.path.join(job_dir, name + ".ipynb") in outs
+    with open(os.path.join(job_dir, "kernel-metadata.json"), encoding="utf-8") as f:
+        meta = json.load(f)
+    assert meta["code_file"] == name + ".ipynb"
+    assert meta["kernel_type"] == "notebook" and meta["language"] == "python"
+    assert meta["enable_gpu"] is gpu and meta["enable_internet"] is True and meta["is_private"] is True
+    assert meta["enable_tpu"] is False
+    assert meta["machine_shape"] == ("NvidiaTeslaT4" if gpu else "")
+    if job == "00_prepare_cpu":
+        with open(os.path.join(job_dir, "job_params.json"), encoding="utf-8") as f:
+            assert json.load(f) == {"ACCELERATOR": "cpu"}
+
+
+def test_cpu_and_gpu_prepare_share_kernel_id():
+    ids = []
+    for job in ("00_prepare", "00_prepare_cpu"):
+        with open(os.path.join(REPO_ROOT, "kaggle", "jobs", job, "kernel-metadata.json")) as f:
+            ids.append(json.load(f)["id"])
+    assert ids[0] == ids[1]
+
+
+def test_01_train_takes_00_prepare_output():
     with open(os.path.join(REPO_ROOT, "kaggle", "jobs", "01_train", "kernel-metadata.json")) as f:
         train = json.load(f)
     with open(os.path.join(REPO_ROOT, "kaggle", "jobs", "00_prepare", "kernel-metadata.json")) as f:
