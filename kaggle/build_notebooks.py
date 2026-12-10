@@ -2,6 +2,9 @@
 
     python kaggle/build_notebooks.py          # writes kaggle/<name>.ipynb for every kaggle/0*.py
 
+If ``kaggle/jobs/<name>/`` exists (a Kaggle CLI job folder, see scripts/kaggle_job.py), the
+same notebook is also written to ``kaggle/jobs/<name>/<name>.ipynb``.
+
 Cells start with ``# %%`` (code) or ``# %% [markdown]`` (markdown; each line starts with
 ``#``). Edit the .py file, then rebuild; tests/pilot/test_build_notebooks.py checks that the
 two stay in sync.
@@ -78,14 +81,24 @@ def render(source: str) -> str:
     return json.dumps(to_notebook(source), indent=1, ensure_ascii=False) + "\n"
 
 
+def output_paths(py: str) -> List[str]:
+    """Notebook paths written for one ``kaggle/<name>.py`` source."""
+    name = os.path.splitext(os.path.basename(py))[0]
+    outs = [py[:-3] + ".ipynb"]
+    job_dir = os.path.join(os.path.dirname(py), "jobs", name)
+    if os.path.isdir(job_dir):
+        outs.append(os.path.join(job_dir, name + ".ipynb"))
+    return outs
+
+
 def main() -> int:
     for py in sorted(glob.glob(os.path.join(HERE, "0*.py"))):
         with open(py, encoding="utf-8") as f:
             text = render(f.read())
-        out = py[:-3] + ".ipynb"
-        with open(out, "w", encoding="utf-8") as f:
-            f.write(text)
-        print("wrote", os.path.relpath(out))
+        for out in output_paths(py):
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(text)
+            print("wrote", os.path.relpath(out))
     return 0
 
 

@@ -199,3 +199,8 @@ outputs/*
 !outputs/.gitkeep
 embeddings/
 src/data/amazon_data/
+
+# Kaggle CLI credentials (never commit)
+.kaggle/
+kaggle.json
+access_token

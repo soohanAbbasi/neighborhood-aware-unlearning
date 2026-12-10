@@ -1,0 +1,16 @@
+{
+  "id": "abbasi110/sidsec-01-train",
+  "title": "sidsec-01-train",
+  "code_file": "01_train.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": ["abbasi110/sidsec-00-prepare"],
+  "model_sources": []
+}

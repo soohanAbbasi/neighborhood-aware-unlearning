@@ -31,7 +31,28 @@ def test_notebooks_in_sync_with_py_sources():
     for py in sources:
         with open(py, encoding="utf-8") as f:
             expected = bn.render(f.read())
-        with open(py[:-3] + ".ipynb", encoding="utf-8") as f:
-            assert f.read() == expected, f"{py}: run python kaggle/build_notebooks.py"
+        outs = bn.output_paths(py)
+        assert outs[0] == py[:-3] + ".ipynb"
+        for out in outs:
+            with open(out, encoding="utf-8") as f:
+                assert f.read() == expected, f"{out}: run python kaggle/build_notebooks.py"
         json.loads(expected)
         compile(open(py, encoding="utf-8").read(), py, "exec")
+
+
+def test_job_folders_have_notebook_and_metadata():
+    for name in ("00_prepare", "01_train"):
+        job = os.path.join(REPO_ROOT, "kaggle", "jobs", name)
+        outs = bn.output_paths(os.path.join(REPO_ROOT, "kaggle", name + ".py"))
+        assert os.path.join(job, name + ".ipynb") in outs
+        with open(os.path.join(job, "kernel-metadata.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        assert meta["code_file"] == name + ".ipynb"
+        assert meta["kernel_type"] == "notebook" and meta["language"] == "python"
+        assert meta["enable_gpu"] is True and meta["enable_internet"] is True
+        assert meta["machine_shape"] == "NvidiaTeslaT4" and meta["is_private"] is True
+    with open(os.path.join(REPO_ROOT, "kaggle", "jobs", "01_train", "kernel-metadata.json")) as f:
+        train = json.load(f)
+    with open(os.path.join(REPO_ROOT, "kaggle", "jobs", "00_prepare", "kernel-metadata.json")) as f:
+        prep = json.load(f)
+    assert prep["id"] in train["kernel_sources"]

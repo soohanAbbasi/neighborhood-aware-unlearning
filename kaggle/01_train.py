@@ -15,13 +15,15 @@
 # Run with **Save Version -> Save & Run All (Commit)** so `/kaggle/working/` is kept.
 
 # %%
-# ---- Parameters -----------------------------------------------------------------------
-REPO_URL = "https://github.com/soohanAbbasi/neighborhood-aware-unlearning.git"
-BRANCH = "claude/trusting-johnson-pk088m"
-
+# ---- Run parameters (scripts/kaggle_job.py push --set KEY=VALUE rewrites these lines) --
 RUN = "clean"            # "clean" or "poison_bandwagon_1pct"
 MODE = "smoke"           # "smoke" or "full"
 SNAPSHOT_EVERY_K = None  # optimizer steps between snapshots; fill in after the smoke run (target 20-40 snapshots)
+
+# %%
+# ---- Parameters -----------------------------------------------------------------------
+REPO_URL = "https://github.com/soohanAbbasi/neighborhood-aware-unlearning.git"
+BRANCH = "claude/trusting-johnson-pk088m"
 
 SMOKE_MAX_STEPS = 300
 SESSION_LIMIT_H = 9.0    # Kaggle session limit in hours: check the value shown in the Kaggle UI
@@ -69,7 +71,7 @@ print("OK: Tesla T4 with sm_75 kernels.")
 print(f"SESSION_LIMIT_H = {SESSION_LIMIT_H} h, SAFETY_MARGIN_H = {SAFETY_MARGIN_H} h "
       f"-> work is planned to end {SESSION_LIMIT_H - SAFETY_MARGIN_H:.2f} h after the session start.")
 print("REMINDER: check the session limit shown in the Kaggle UI (notebook editor, session/quota "
-      "panel) and set SESSION_LIMIT_H in the first code cell if it differs.")
+      "panel) and set SESSION_LIMIT_H in the parameters cell if it differs.")
 if MODE == "full" and os.environ.get("KAGGLE_KERNEL_RUN_TYPE") == "Interactive":
     print("WARNING: interactive session. For MODE='full' use Save Version -> Save & Run All "
           "(Commit); an interactive session's /kaggle/working is lost when it ends.")

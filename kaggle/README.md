@@ -24,6 +24,25 @@ Tesla T4 and that the torch build has `sm_75`, and stops otherwise. It uses one 
 - Import a notebook: Kaggle -> Create -> New Notebook -> File -> Import Notebook -> upload
   the `.ipynb` from this folder.
 
+
+## Kaggle CLI (alternative to importing notebooks by hand)
+`kaggle/jobs/<job>/` holds `kernel-metadata.json` and a copy of the notebook (written by
+`build_notebooks.py`). Metadata: private, `enable_gpu`, `enable_internet`,
+`machine_shape: NvidiaTeslaT4` (also passed as `kaggle kernels push --accelerator`).
+`01_train` lists `abbasi110/sidsec-00-prepare` in `kernel_sources`.
+
+Needs `pip install kaggle` and `KAGGLE_API_TOKEN` in the environment.
+```
+python scripts/kaggle_job.py push 00_prepare
+python scripts/kaggle_job.py wait 00_prepare        # polls every 5 min until complete/error
+python scripts/kaggle_job.py fetch 00_prepare       # outputs + log -> results/kaggle/00_prepare/, then summary
+python scripts/kaggle_job.py push 01_train --set RUN=clean --set MODE=smoke
+python scripts/kaggle_job.py log 01_train --tail 40
+```
+`--set KEY=VALUE` rewrites `RUN`, `MODE`, `SNAPSHOT_EVERY_K` (or any top-level assignment) in
+a staged copy only. Resuming a full run still needs the previous `01_train` version as an
+input (add it to `kernel_sources`); this is not automated yet.
+
 ## Order
 
 ### 1. `00_prepare`
