@@ -22,8 +22,13 @@ GRID layout (one GZIP TFRecord row per user; ``src/pilot/data.py`` reads it):
 * ``items/``: one row per item with ``id`` and ``text``.
 
 Item and user ids are 0-based (P5 id - 1): the semantic-ID table is indexed directly by item
-id (``map_sparse_id_to_semantic_id``) and has one column per item. Whether GRID's own archive
-uses exactly these ids and this item text is checked separately against the archive.
+id (``map_sparse_id_to_semantic_id``) and has one column per item.
+
+Comparison with GRID's own archive (Beauty, checked row by row): the item text format
+``grid`` matches all 12,101 items exactly. GRID's ids and eval/test rows differ from this
+module's output: GRID numbers users by first appearance in the reviews file (P5's ``id_map``
+without the seed-2022 shuffle) and items by first appearance over those users, and keeps only
+the last 21 items in ``evaluation/`` and ``testing/`` (``training/`` is not truncated).
 
 CLI::
 
@@ -224,8 +229,21 @@ def grid_rows(seqs: Dict[str, List[int]]) -> List[Tuple[int, List[int]]]:
     return rows
 
 
-# Item text formats. The GRID format is filled in once it has been read from GRID's archive.
-ITEM_TEXT_FORMATS: Dict[str, Callable[[Dict], str]] = {}
+def grid_item_text(meta: Dict) -> str:
+    """Item text exactly as in GRID's archive (``amazon_data/beauty/items``, ``text`` feature).
+
+    Read from the archive and checked on all 12,101 Beauty items: title, brand, the first
+    category path and price, each followed by ``"; "``. A missing brand is ``Unknown``; a
+    missing title or price is ``nan`` (pandas missing value). Values are rendered with
+    ``str()`` (price as a Python float, e.g. ``12.0``; categories as a Python list).
+    """
+    categories = meta.get("categories") or [[]]
+    return (f"Title: {meta.get('title', 'nan')}; Brand: {meta.get('brand', 'Unknown')}; "
+            f"Categories: {categories[0]}; Price: {meta.get('price', 'nan')}; ")
+
+
+# Item text formats (``--item-text``).
+ITEM_TEXT_FORMATS: Dict[str, Callable[[Dict], str]] = {"grid": grid_item_text}
 
 
 def item_text(meta: Dict, fmt: str) -> str:

@@ -23,7 +23,7 @@
 # ---- Run parameters (scripts/kaggle_job.py push --set KEY=VALUE rewrites these lines) --
 ACCELERATOR = "gpu"      # "gpu" (Tesla T4, one GPU) or "cpu"
 DATA_SOURCE = "mcauley"  # "mcauley" (official 2014 files, P5 preprocessing) or "gdrive" (GRID archive)
-ITEM_TEXT_FORMAT = None  # item text for flan-t5-xl (mcauley only): set once GRID's format is known
+ITEM_TEXT_FORMAT = "grid"  # item text for flan-t5-xl (mcauley only); "grid" = GRID archive format
 
 # %%
 # ---- Parameters -----------------------------------------------------------------------

@@ -23,9 +23,14 @@ Tesla T4 and that the torch build has `sm_75`, and stops otherwise. It uses one 
   (`training` = all but the last two items, `evaluation` = all but the last, `testing` = all).
   It stops unless the counts are exactly 22,363 users / 12,101 items / 198,502 interactions
   (checked in the development container on the real files: exact match, k-core filter a no-op).
-- **`ITEM_TEXT_FORMAT` must be set** for this source: the item text written to `items/`
-  (input of flan-t5-xl). GRID's format is not in GRID's or NAU's code; it will be copied from
-  GRID's archive once that can be downloaded. Until then the notebook stops with a message.
+- **`ITEM_TEXT_FORMAT = "grid"`** (default): the item text written to `items/` (input of
+  flan-t5-xl), copied from GRID's archive: `Title: ...; Brand: ...; Categories: [...]; Price: ...; `
+  (missing brand `Unknown`, missing title/price `nan`, first category path). Checked: equal to
+  GRID's text for all 12,101 Beauty items.
+- **Known differences from GRID's archive** (checked row by row): GRID numbers users by first
+  appearance in the reviews file and items by first appearance over those users (P5 without the
+  seed-2022 shuffle), and keeps only the last 21 items in `evaluation/` and `testing/`.
+  With those two rules, all 22,363 rows of every split equal GRID's archive.
 - **Fallback `DATA_SOURCE = "gdrive"`:** GRID's preprocessed archive (Google Drive, gdown); it
   can fail with Google's "Too many users have viewed or downloaded this file recently".
 

@@ -139,3 +139,15 @@ def test_build_writes_grid_layout_readable_by_pilot_data(tmp_path, monkeypatch):
         ex = tf.io.parse_single_example(rec, desc)
         got[int(ex["id"][0])] = ex["text"][0].numpy().decode()
     assert got == {iid: f"title {asin}" for asin, iid in maps["item2id"].items()}
+
+
+def test_grid_item_text_format_and_missing_fields():
+    full = {"asin": "A", "title": "OPI Nail Lacquer", "brand": "OPI", "price": 12.0,
+            "categories": [["Beauty", "Makeup", "Nails"], ["Other"]]}
+    assert mc.item_text(full, "grid") == ("Title: OPI Nail Lacquer; Brand: OPI; "
+                                          "Categories: ['Beauty', 'Makeup', 'Nails']; Price: 12.0; ")
+    bare = {"asin": "B", "categories": [["Beauty", "Fragrance", "Women's"]]}
+    assert mc.item_text(bare, "grid") == ("Title: nan; Brand: Unknown; "
+                                          "Categories: ['Beauty', 'Fragrance', \"Women's\"]; Price: nan; ")
+    assert mc.item_text({"brand": "", "price": 3.04}, "grid") == (
+        "Title: nan; Brand: ; Categories: []; Price: 3.04; ")
