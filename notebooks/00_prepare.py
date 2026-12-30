@@ -6,7 +6,12 @@
 # %% [markdown]
 # # 00_prepare: data, embeddings, semantic IDs, poisoned data
 #
-# Kaggle settings: **Accelerator: GPU T4 x2** (only one GPU is used), **Internet: on**.
+# Kaggle settings:
+# - `ACCELERATOR = "gpu"` (default): **Accelerator: GPU T4 x2** (only one GPU is used), **Internet: on**.
+# - `ACCELERATOR = "cpu"`: **Accelerator: None**, **Internet: on**. Embeddings and RQ-KMeans run
+#   on CPU in fp32 with the repo's batch sizes; progress lines show items/min and the ETA.
+#   Outputs have the same format and location as in gpu mode.
+#
 # Run all cells in order. Every step stops the notebook with an error if a check fails.
 # Outputs go to `/kaggle/working/prepared/`; the last cell prints a SUMMARY block.
 
@@ -15,6 +20,7 @@
 REPO_URL = "https://github.com/soohanAbbasi/neighborhood-aware-unlearning"
 BRANCH = "fresh-start"
 SESSION_LIMIT_H = 9.0
+ACCELERATOR = "gpu"       # "gpu" (Tesla T4) or "cpu"
 
 SEED = 2                  # data and poisoning seed (RQ-KMeans keeps the repo default 42)
 POISON_STRATEGY = "unpopular"
@@ -22,10 +28,12 @@ WORK = "/tmp/sidsec"      # repo clone, downloads and run dirs (not saved as not
 OUT = "/kaggle/working/prepared"
 
 # %%
-# Environment check: fail early unless the GPU is a Tesla T4.
+# Environment check: in gpu mode fail early unless the GPU is a Tesla T4.
 import os, platform, subprocess, sys, time
 
 START = time.time()
+if ACCELERATOR not in ("gpu", "cpu"):
+    raise ValueError(f"ACCELERATOR must be 'gpu' or 'cpu', got {ACCELERATOR!r}")
 import torch
 
 name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
@@ -35,9 +43,13 @@ print("Python      ", platform.python_version())
 print("torch       ", torch.__version__, "| CUDA", torch.version.cuda)
 print("GPUs        ", torch.cuda.device_count(), "| GPU 0:", name, "| capability", cap)
 print("arch list   ", arch)
+print("CPU cores   ", os.cpu_count(), "| torch threads", torch.get_num_threads(),
+      "| RAM GB", round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9, 1))
 TORCH_VERSION = torch.__version__
 problems = []
-if not name:
+if ACCELERATOR == "cpu":
+    print("ACCELERATOR = 'cpu': T4 check skipped; embeddings and RQ-KMeans run on CPU (fp32)")
+elif not name:
     problems.append("no CUDA GPU visible: set Accelerator to 'GPU T4 x2' in the notebook settings")
 else:
     if "T4" not in name:
@@ -48,7 +60,8 @@ else:
         problems.append(f"this torch build has no sm_75 (T4) kernels: {arch}")
 if problems:
     raise RuntimeError("STOP: " + "; ".join(problems))
-print("GPU check: PASS")
+if ACCELERATOR == "gpu":
+    print("GPU check: PASS")
 
 # %%
 # Clone the repo (branch fresh-start) and start from an empty output directory.
@@ -97,6 +110,7 @@ subprocess.run([sys.executable, "-c", "import hydra, lightning, transformers, te
 from src.pilot import prepare as P
 
 clock = P.SessionClock(SESSION_LIMIT_H, start=START)
+ACC = P.accelerator_overrides(ACCELERATOR)  # [] for gpu, ["trainer.accelerator=cpu"] for cpu
 LOGS = os.path.join(OUT, "logs")
 res = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/pilot"],
                      capture_output=True, text=True)
@@ -122,10 +136,12 @@ COUNTS = REPORT["counts"]
 print("counts", COUNTS, "| split interactions", REPORT["split_interactions"])
 
 # %%
-# Item embeddings with flan-t5-xl (fp32, one GPU): same commands as embed_items.sh.
+# Item embeddings with flan-t5-xl (fp32, one GPU or CPU): same commands as embed_items.sh.
+# Progress lines: items done, items/min, ETA.
 clock.check("embeddings")
 EMB = os.path.join(OUT, "beauty_emb.pt")
-for cmd in P.embed_commands(BEAUTY, os.path.join(WORK, "runs", "embed"), EMB):
+EMBED_EXTRA = ACC + P.progress_overrides(COUNTS["items"], every_n_batches=50 if ACCELERATOR == "gpu" else 25)
+for cmd in P.embed_commands(BEAUTY, os.path.join(WORK, "runs", "embed"), EMB, extra=EMBED_EXTRA):
     P.run(cmd, os.path.join(LOGS, "embed.log"))
 emb = torch.load(EMB, map_location="cpu")
 E, ids = emb["embeddings"], emb["item_ids"]
@@ -138,14 +154,15 @@ if not torch.isfinite(E).all():
 del emb, E, ids
 
 # %%
-# RQ-KMeans semantic IDs (3 x 256 + de-duplication digit; precision 32, seed 42, one GPU):
-# same commands as train_sid.sh.
+# RQ-KMeans semantic IDs (3 x 256 + de-duplication digit; precision 32, seed 42, one GPU
+# or CPU): same commands as train_sid.sh.
 clock.check("semantic IDs")
 SID = os.path.join(OUT, "beauty_sid.pt")
 SID_RUN = os.path.join(WORK, "runs", "sid")
-P.run(P.sid_train_command(BEAUTY, EMB, SID_RUN), os.path.join(LOGS, "sid_train.log"))
+P.run(P.sid_train_command(BEAUTY, EMB, SID_RUN, extra=ACC), os.path.join(LOGS, "sid_train.log"))
 CKPT = P.latest_checkpoint(os.path.join(SID_RUN, "train", "checkpoints"))
-for cmd in P.sid_infer_commands(BEAUTY, EMB, SID_RUN, CKPT, SID):
+SID_EXTRA = ACC + P.progress_overrides(COUNTS["items"], every_n_batches=20)
+for cmd in P.sid_infer_commands(BEAUTY, EMB, SID_RUN, CKPT, SID, extra=SID_EXTRA):
     P.run(cmd, os.path.join(LOGS, "sid_infer.log"))
 shutil.copy2(CKPT, os.path.join(OUT, "sid_codebook.ckpt"))
 SID_REPORT = P.sid_table_report(SID, COUNTS["items"])
@@ -174,7 +191,9 @@ print("labels cross-check: PASS")
 freeze = subprocess.run([sys.executable, "-m", "pip", "freeze"], capture_output=True, text=True).stdout
 header = {
     "git commit": f"{GIT_COMMIT} ({REPO_URL} @ {BRANCH})",
-    "GPU": f"{name} (capability {cap}), devices used: 1",
+    "accelerator": ACCELERATOR,
+    "GPU": f"{name} (capability {cap}), devices used: 1" if ACCELERATOR == "gpu" else "none (cpu mode)",
+    "CPU cores": str(os.cpu_count()),
     "python": platform.python_version(),
     "torch": f"{TORCH_VERSION} (CUDA {torch.version.cuda})",
     "seeds": f"data/poisoning {SEED}; RQ-KMeans 42 (repo default)",
@@ -186,6 +205,7 @@ for rec in REPORT.get("files", []):
 P.write_versions(os.path.join(OUT, "versions.txt"), header, freeze,
                  P.file_hashes(OUT, exclude=["versions.txt"]))
 
+print(f"accelerator: {ACCELERATOR}")
 print(P.summary_block({
     "tests": {"pass": True, "detail": TESTS},
     "counts": {"pass": COUNTS == {"users": 22363, "items": 12101, "interactions": 198502},

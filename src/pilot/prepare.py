@@ -83,6 +83,30 @@ SID_WIDTH = 256
 EMBEDDING_DIM = 2048  # flan-t5-xl
 
 
+ACCELERATORS = ("gpu", "cpu")
+
+
+def accelerator_overrides(accelerator: str) -> List[str]:
+    """Extra Hydra overrides for the notebook's ACCELERATOR parameter.
+
+    ``gpu``: none (the configs already use ``accelerator: gpu``). ``cpu``: run on CPU; the
+    precision is already 32 everywhere (config or the overrides above), and the repo's batch
+    sizes are kept, so the configuration is otherwise unchanged.
+    """
+    if accelerator not in ACCELERATORS:
+        raise ValueError(f"ACCELERATOR must be one of {ACCELERATORS}, got {accelerator!r}")
+    return ["trainer.accelerator=cpu"] if accelerator == "cpu" else []
+
+
+def progress_overrides(total_items: int, every_n_batches: int, every_s: float = 60.0) -> List[str]:
+    """Hydra flags that add the PredictProgress callback (items/min, ETA) to a predict run."""
+    key = "+callbacks.pilot_progress"
+    return [f"{key}._target_=src.pilot.callbacks.PredictProgress",
+            f"{key}.total_items={int(total_items)}",
+            f"{key}.every_n_batches={int(every_n_batches)}",
+            f"{key}.every_s={float(every_s)}"]
+
+
 def embed_commands(data_dir: str, run_dir: str, out_pt: str,
                    extra: Sequence[str] = ()) -> List[List[str]]:
     """``embed_items.sh``: flan-t5-xl embeddings of items/ text, merged into ``out_pt``."""

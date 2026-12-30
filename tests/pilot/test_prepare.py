@@ -255,6 +255,6 @@ def test_prepare_notebook_in_sync_and_valid():
     with open(ipynb, encoding="utf-8") as f:
         assert json.load(f) == nbconv.percent_to_notebook(text), \
             "regenerate: python -m src.pilot.notebook notebooks/00_prepare.py notebooks/00_prepare.ipynb"
-    for line in ['BRANCH = "fresh-start"', "SESSION_LIMIT_H = 9.0", "SEED = 2",
+    for line in ['BRANCH = "fresh-start"', 'ACCELERATOR = "gpu"', "SESSION_LIMIT_H = 9.0", "SEED = 2",
                  'POISON_STRATEGY = "unpopular"', "REPO_URL = "]:
         assert line in text
