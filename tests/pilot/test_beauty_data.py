@@ -323,7 +323,26 @@ def test_build_refuses_non_empty_out_dir(tmp_path):
         bd.build(reviews_path, meta_path, str(out), expected=None)
 
 
-def test_main_reports_stop_on_count_mismatch(tmp_path, capsys):
+def _toy_raw_dir(tmp_path):
+    reviews_path, meta_path, _ = _toy_raw(tmp_path)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    os.replace(reviews_path, raw / bd.REVIEWS_FILE)
+    os.replace(meta_path, raw / bd.META_FILE)
+    return raw
+
+
+def test_main_stops_on_sha256_mismatch(tmp_path, capsys):
+    raw = _toy_raw_dir(tmp_path)  # toy files: hashes differ from the real files
+    rc = bd.main([str(tmp_path / "beauty"), "--raw-dir", str(raw)])
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "STOP: downloaded file differs" in out and bd.REVIEWS_FILE in out
+    assert not (tmp_path / "beauty").exists()
+
+
+def test_main_reports_stop_on_count_mismatch(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(bd, "EXPECTED_SHA256", {})  # toy files: skip the hash check
     reviews_path, meta_path, _ = _toy_raw(tmp_path)
     raw = tmp_path / "raw"
     raw.mkdir()

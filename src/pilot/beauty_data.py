@@ -48,6 +48,12 @@ LINKS_PAGE = "https://cseweb.ucsd.edu/~jmcauley/datasets/amazon/links.html"
 BASE_URL = "https://snap.stanford.edu/data/amazon/productGraph/categoryFiles/"
 REVIEWS_FILE = "reviews_Beauty_5.json.gz"
 META_FILE = "meta_Beauty.json.gz"
+# sha256 of the two files as downloaded from BASE_URL (sizes 44,819,276 and 99,156,148 bytes).
+# The CLI stops if a file differs.
+EXPECTED_SHA256 = {
+    REVIEWS_FILE: "e5925ec99023f1dc9c7d3dff7ef34cfeacd40d1b981b5525e1e4ba9c8abc18fe",
+    META_FILE: "c7977dc0e0ead14ac7df8c1c6de74da00e4bebfad87a0f0c5763d4c5bc9b53a0",
+}
 
 RATING_SCORE = 0.0  # P5: reviews with overall <= RATING_SCORE are dropped
 USER_CORE = 5
@@ -390,6 +396,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     files = [file_record(paths[n], BASE_URL + n) for n in (REVIEWS_FILE, META_FILE)]
     for rec in files:
         print(f"[data] {rec['file']}  {rec['size_bytes']} bytes  sha256 {rec['sha256']}  {rec['url']}")
+    bad = [f"{r['file']}: sha256 {r['sha256']}, expected {EXPECTED_SHA256[r['file']]}"
+           for r in files if r["file"] in EXPECTED_SHA256 and r["sha256"] != EXPECTED_SHA256[r["file"]]]
+    if bad:
+        print("[data] STOP: downloaded file differs from the expected file: " + "; ".join(bad))
+        return 1
+    print("[data] sha256 check: PASS")
 
     try:
         report = build(paths[REVIEWS_FILE], paths[META_FILE], args.out_dir)
