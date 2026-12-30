@@ -18,8 +18,35 @@ on Snap's GRID (Hydra + PyTorch Lightning). License: non-commercial research onl
   to force a match).
 - Output in the repo's GRID layout (`training/`, `evaluation/`, `testing/`, `items/`; GZIP
   TFRecords, 0-based item ids that index the semantic-ID table directly).
-- Item text (input of the flan-t5-xl embeddings): the TIGER paper fields
-  **title, price, brand, categories**.
+- **Match GRID's preprocessed archive, not P5**, where they differ (listed in `DEVIATIONS.md`):
+  - item text (input of the flan-t5-xl embeddings): GRID's template, exactly:
+    `Title: {title}; Brand: {brand}; Categories: {first category path}; Price: {price}; `
+    (same fields, order and separators; missing brand -> `Unknown`, missing title or price -> `nan`);
+  - user ids in first-appearance order of the reviews file (no P5 seed-2022 shuffle); item ids
+    in first-appearance order over those users' chronological sequences;
+  - `evaluation/` and `testing/` keep only the last 21 items; `training/` is not truncated.
+
+## Fixed thresholds (decided before any run; never change them after any run)
+- **Reproduction gate** (clean TIGER, Beauty test split, repo default decoding: beam 10,
+  unconstrained): **Recall@10 >= 0.045 AND NDCG@10 >= 0.024**. If the gate fails, stop and
+  report; do not continue to the poisoned analysis.
+  References: GRID TIGER RQ-KMeans 0.0639 / 0.0347; NAU retrained NDCG@10 0.03766.
+- Secondary result (not used for the gate): beam 20 + constrained decoding, reported separately.
+  Always record beam width and the constraint flag with every metric.
+- **Go/no-go** (poisoned run, per-level loss trajectories; the labels are never used for tuning):
+  AUROC >= 0.80 -> go; 0.60-0.80 -> weak signal, add more signals; < 0.60 -> stop and rethink.
+- Always report a **history-length-only baseline** AUROC. If it is within 0.02 AUROC of our best
+  score, mark the result "inconclusive (length confound)".
+
+## Run settings
+- Seed 2 for data, poisoning and TIGER training; RQ-KMeans keeps the repo default seed 42.
+- Poison: the repo's bandwagon attack (`poison.sh`), 1% fake users, target strategy `unpopular`.
+  Fake users go into the training data only; save labels user_id -> is_fake.
+- Loss trajectories: offline scoring of weights-only snapshots; per user all n-1
+  "full prefix -> next item" windows, per code level. The number of snapshots (target 20-40)
+  is decided after a short smoke run. The optimized training loss is not changed.
+- Kaggle: T4, `trainer.devices=1`, `trainer.precision=32` for RQ-KMeans, checkpoint + resume
+  (session limit).
 
 ## Workflow
 - Claude writes code and tests here (CPU container; no GPU).
