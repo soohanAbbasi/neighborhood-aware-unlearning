@@ -14,7 +14,8 @@ on Snap's GRID (Hydra + PyTorch Lightning). License: non-commercial research onl
 - Official McAuley Lab 2014 files from https://cseweb.ucsd.edu/~jmcauley/datasets/amazon/links.html:
   `reviews_Beauty_5.json.gz` (5-core reviews) and `meta_Beauty.json.gz` (item metadata).
 - Expected after preprocessing: **22,363 users / 12,101 items / 198,502 interactions**.
-  If the counts differ, stop and report; do not change filters to force a match.
+  Check and print the actual counts; if they differ, stop and report (do not change filters
+  to force a match).
 - Output in the repo's GRID layout (`training/`, `evaluation/`, `testing/`, `items/`; GZIP
   TFRecords, 0-based item ids that index the semantic-ID table directly).
 - Item text (input of the flan-t5-xl embeddings): the TIGER paper fields
