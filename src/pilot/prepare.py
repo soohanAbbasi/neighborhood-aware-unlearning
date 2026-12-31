@@ -319,3 +319,100 @@ def summary_block(results: Dict[str, Dict]) -> str:
     lines.append(f"OVERALL: {'PASS' if ok else 'FAIL'}")
     lines.append("=" * 69)
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Resume from a previous 00_prepare output (attached as notebook input)
+# ---------------------------------------------------------------------------
+
+INPUT_ROOT = "/kaggle/input"
+RESUME_FILES = ("beauty_sid.pt", "beauty_emb.pt", "sid_codebook.ckpt", "beauty_report.json")
+# Report fields that must be equal between the previous build and the rebuild.
+REPORT_KEYS = ("counts", "split_interactions", "split_rows", "raw_reviews", "kcore_filter_was_noop",
+               "sequence_length", "users_truncated_in_testing", "items_missing",
+               "example_item_text", "content_sha256")
+
+
+def find_previous_output(input_root: str = INPUT_ROOT) -> Optional[str]:
+    """Directory of an attached previous output (the one holding ``beauty_sid.pt``), or None.
+
+    Raises if several are attached or if one of ``RESUME_FILES`` is missing next to it.
+    """
+    hits = glob.glob(os.path.join(input_root, "**", "beauty_sid.pt"), recursive=True)
+    dirs = sorted({os.path.dirname(h) for h in hits})
+    if not dirs:
+        return None
+    if len(dirs) > 1:
+        raise RuntimeError(f"several previous outputs attached ({dirs}); attach only one")
+    missing = [f for f in RESUME_FILES if not os.path.isfile(os.path.join(dirs[0], f))]
+    if missing:
+        raise RuntimeError(f"previous output {dirs[0]} lacks {missing}")
+    return dirs[0]
+
+
+def embeddings_report(path: str, n_items: int, dim: int = EMBEDDING_DIM) -> Dict:
+    """Checks of a merged embeddings file: shape [n_items, dim], ids 0..n-1, finite values."""
+    import torch
+
+    emb = torch.load(path, map_location="cpu")
+    E, ids = emb["embeddings"], emb["item_ids"]
+    errors = []
+    if tuple(E.shape) != (n_items, dim):
+        errors.append(f"embeddings shape {tuple(E.shape)}, expected ({n_items}, {dim})")
+    if ids.tolist() != list(range(n_items)):
+        errors.append("item ids are not 0..N-1 in order")
+    if not torch.isfinite(E).all():
+        errors.append("non-finite values in the embeddings")
+    return {"shape": list(E.shape), "dtype": str(E.dtype), "errors": errors}
+
+
+def sid_expectation_errors(report: Dict, expected: Dict) -> List[str]:
+    """Differences between a ``sid_table_report`` and expected values (e.g. from the run that
+    built the table)."""
+    return [f"{k}: {report.get(k)!r}, expected {v!r}" for k, v in expected.items() if report.get(k) != v]
+
+
+def compare_build_reports(previous: Dict, current: Dict) -> Tuple[List[str], List[str]]:
+    """``(errors, compared)``: report fields (``REPORT_KEYS`` and the raw-file records) that
+    differ between the previous build and the rebuild, and the fields that were compared.
+
+    A field missing from the previous report is skipped (older reports lack some fields);
+    ``counts`` and the raw-file records must be present in both.
+    """
+    errors, compared = [], []
+    for key in REPORT_KEYS:
+        if key not in previous:
+            if key == "counts":
+                errors.append("previous report has no counts")
+            continue
+        compared.append(key)
+        if previous[key] != current.get(key):
+            errors.append(f"{key}: previous {previous[key]!r}, rebuild {current.get(key)!r}")
+    prev_files = {r["file"]: (r["size_bytes"], r["sha256"]) for r in previous.get("files", [])}
+    cur_files = {r["file"]: (r["size_bytes"], r["sha256"]) for r in current.get("files", [])}
+    if not prev_files:
+        errors.append("previous report has no raw-file records")
+    else:
+        compared.append("files")
+        if prev_files != cur_files:
+            errors.append(f"raw files: previous {prev_files}, rebuild {cur_files}")
+    return errors, compared
+
+
+def sid_tables_equal(path_a: str, path_b: str) -> bool:
+    import torch
+
+    a, b = torch.load(path_a, map_location="cpu"), torch.load(path_b, map_location="cpu")
+    return a.shape == b.shape and bool(torch.equal(a, b))
+
+
+def tar_dir(src_dir: str, tar_path: str) -> str:
+    """Single-file copy of ``src_dir`` (plain tar; the TFRecords are already GZIP), written
+    atomically so a stopped run leaves either the old or the new archive."""
+    import tarfile
+
+    tmp = tar_path + ".part"
+    with tarfile.open(tmp, "w") as tar:
+        tar.add(src_dir, arcname=os.path.basename(os.path.normpath(src_dir)))
+    os.replace(tmp, tar_path)
+    return tar_path

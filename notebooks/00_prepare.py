@@ -12,6 +12,14 @@
 #   on CPU in fp32 with the repo's batch sizes; progress lines show items/min and the ETA.
 #   Outputs have the same format and location as in gpu mode.
 #
+# Resume: if a previous 00_prepare output is attached as input (Add Input -> Your Work ->
+# the earlier version of this notebook), its `beauty_sid.pt` and `beauty_emb.pt` are verified
+# and reused, and the embedding and RQ-KMeans steps are skipped. Semantic IDs are never
+# recomputed when a verified SID table exists.
+#
+# `prepared/beauty.tar`, `prepared/logs.tar` and `prepared/beauty_spam_unpopular.tar` are
+# single-file copies of those folders, refreshed after every step.
+#
 # Run all cells in order. Every step stops the notebook with an error if a check fails.
 # Outputs go to `/kaggle/working/prepared/`; the last cell prints a SUMMARY block.
 
@@ -26,6 +34,11 @@ SEED = 2                  # data and poisoning seed (RQ-KMeans keeps the repo de
 POISON_STRATEGY = "unpopular"
 WORK = "/tmp/sidsec"      # repo clone, downloads and run dirs (not saved as notebook output)
 OUT = "/kaggle/working/prepared"
+
+RESUME = True             # reuse a verified previous output attached under /kaggle/input
+# The SID table built by Version 3 (Kaggle CPU, commit 3289784); a reused table must match.
+EXPECTED_SID = {"shape": [4, 12101], "unique_ids": 12101, "unique_code_prefixes": 10665,
+                "max_dedup_digit": 19, "codes_used_per_level": [256, 256, 256]}
 
 # %%
 # Environment check: in gpu mode fail early unless the GPU is a Tesla T4.
@@ -107,87 +120,159 @@ subprocess.run([sys.executable, "-c", "import hydra, lightning, transformers, te
 
 # %%
 # Pilot unit tests: stop if any fails.
+from contextlib import contextmanager
+
 from src.pilot import prepare as P
 
 clock = P.SessionClock(SESSION_LIMIT_H, start=START)
 ACC = P.accelerator_overrides(ACCELERATOR)  # [] for gpu, ["trainer.accelerator=cpu"] for cpu
 LOGS = os.path.join(OUT, "logs")
+POISONED = os.path.join(OUT, f"beauty_spam_{POISON_STRATEGY}")
+
+
+def snapshot():
+    """Single-file .tar copies of the output folders (kept even if a later step fails)."""
+    for d in ("beauty", os.path.basename(POISONED), "logs"):
+        src = os.path.join(OUT, d)
+        if os.path.isdir(src) and os.listdir(src):
+            P.tar_dir(src, src + ".tar")
+
+
+@contextmanager
+def step(name):
+    """Session-limit check before a step; snapshot after it, also when it fails."""
+    try:
+        clock.check(name)
+        yield
+    finally:
+        snapshot()
+
+
 res = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/pilot"],
                      capture_output=True, text=True)
 print(res.stdout[-3000:], res.stderr[-2000:])
 with open(os.path.join(LOGS, "pytest.log"), "w") as f:
     f.write(res.stdout + res.stderr)
+snapshot()
 TESTS = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else "no output"
 if res.returncode != 0:
     raise RuntimeError(f"STOP: pilot unit tests failed: {TESTS}")
 print("unit tests: PASS |", TESTS)
 
 # %%
-# Clean Beauty dataset from the McAuley Lab files (download, sha256 check, counts check).
+# Previous output attached as input? (see the markdown cell at the top)
+PREV = P.find_previous_output() if RESUME else None
+print("previous output:", PREV or "none (embeddings and semantic IDs will be computed)")
+if PREV:
+    for f in P.RESUME_FILES:
+        path = os.path.join(PREV, f)
+        print(f"  {f:20s} {os.path.getsize(path):>12d} bytes  sha256 {P.sha256_file(path)}")
+
+# %%
+# Clean Beauty dataset from the McAuley Lab files (download, sha256 check, counts check),
+# written directly to prepared/beauty. When resuming, the rebuild must match the previous
+# build report.
 import json
 
-clock.check("data build")
 BEAUTY = os.path.join(OUT, "beauty")
-P.run([sys.executable, "-m", "src.pilot.beauty_data", BEAUTY, "--raw-dir", os.path.join(WORK, "raw"),
-       "--download", "--report", os.path.join(OUT, "beauty_report.json")],
-      os.path.join(LOGS, "beauty_data.log"))
-REPORT = json.load(open(os.path.join(OUT, "beauty_report.json")))
-COUNTS = REPORT["counts"]
-print("counts", COUNTS, "| split interactions", REPORT["split_interactions"])
+with step("data build"):
+    P.run([sys.executable, "-m", "src.pilot.beauty_data", BEAUTY, "--raw-dir", os.path.join(WORK, "raw"),
+           "--download", "--report", os.path.join(OUT, "beauty_report.json")],
+          os.path.join(LOGS, "beauty_data.log"))
+    REPORT = json.load(open(os.path.join(OUT, "beauty_report.json")))
+    COUNTS = REPORT["counts"]
+    print("counts", COUNTS, "| split interactions", REPORT["split_interactions"])
+    if PREV:
+        PREV_REPORT = json.load(open(os.path.join(PREV, "beauty_report.json")))
+        REBUILD_ERRORS, COMPARED = P.compare_build_reports(PREV_REPORT, REPORT)
+        print("rebuild vs previous report, compared:", COMPARED)
+        if REBUILD_ERRORS:
+            raise RuntimeError("STOP: rebuild differs from the previous build: " + "; ".join(REBUILD_ERRORS))
+        print("rebuild matches the previous build report: PASS")
+
+# %%
+# Resume: verify and reuse the previous embeddings and SID table (skips the next two cells).
+# Checks: embeddings shape/ids/finite; SID table checks plus EXPECTED_SID; and the attached
+# codebook, applied to the attached embeddings on CPU, must give exactly the attached table
+# (a consistency check only: its result is discarded, the attached table is used).
+EMB = os.path.join(OUT, "beauty_emb.pt")
+SID = os.path.join(OUT, "beauty_sid.pt")
+if PREV:
+    with step("verify previous embeddings and SIDs"):
+        prev_emb, prev_sid = os.path.join(PREV, "beauty_emb.pt"), os.path.join(PREV, "beauty_sid.pt")
+        prev_ckpt = os.path.join(PREV, "sid_codebook.ckpt")
+        EMB_REPORT = P.embeddings_report(prev_emb, COUNTS["items"])
+        SID_REPORT = P.sid_table_report(prev_sid, COUNTS["items"])
+        print("embeddings", EMB_REPORT)
+        print("SID table ", SID_REPORT)
+        errors = EMB_REPORT["errors"] + SID_REPORT["errors"] + P.sid_expectation_errors(SID_REPORT, EXPECTED_SID)
+        if errors:
+            raise RuntimeError("STOP: previous output failed verification: " + "; ".join(errors))
+        check_pt = os.path.join(WORK, "sid_check.pt")
+        for cmd in P.sid_infer_commands(BEAUTY, prev_emb, os.path.join(WORK, "runs", "sid_check"), prev_ckpt,
+                                        check_pt, extra=P.accelerator_overrides("cpu")
+                                        + P.progress_overrides(COUNTS["items"], every_n_batches=20)):
+            P.run(cmd, os.path.join(LOGS, "sid_check.log"))
+        if not P.sid_tables_equal(check_pt, prev_sid):
+            raise RuntimeError("STOP: the attached codebook and embeddings do not reproduce the attached SID table")
+        print("codebook + embeddings reproduce the attached SID table: PASS")
+        for f in ("beauty_emb.pt", "beauty_sid.pt", "sid_codebook.ckpt"):
+            shutil.copy2(os.path.join(PREV, f), os.path.join(OUT, f))
+        SID_SOURCE = f"reused from {PREV} (verified)"
+        print("reused previous embeddings and SID table")
 
 # %%
 # Item embeddings with flan-t5-xl (fp32, one GPU or CPU): same commands as embed_items.sh.
-# Progress lines: items done, items/min, ETA.
-clock.check("embeddings")
-EMB = os.path.join(OUT, "beauty_emb.pt")
-EMBED_EXTRA = ACC + P.progress_overrides(COUNTS["items"], every_n_batches=50 if ACCELERATOR == "gpu" else 25)
-for cmd in P.embed_commands(BEAUTY, os.path.join(WORK, "runs", "embed"), EMB, extra=EMBED_EXTRA):
-    P.run(cmd, os.path.join(LOGS, "embed.log"))
-emb = torch.load(EMB, map_location="cpu")
-E, ids = emb["embeddings"], emb["item_ids"]
-print("embeddings", tuple(E.shape), E.dtype, "| item ids", int(ids.min()), "..", int(ids.max()))
-if tuple(E.shape) != (COUNTS["items"], P.EMBEDDING_DIM) or ids.tolist() != list(range(COUNTS["items"])):
-    raise RuntimeError(f"STOP: embeddings {tuple(E.shape)}, expected ({COUNTS['items']}, {P.EMBEDDING_DIM}) "
-                       "for item ids 0..N-1")
-if not torch.isfinite(E).all():
-    raise RuntimeError("STOP: non-finite values in the embeddings")
-del emb, E, ids
+# Progress lines: items done, items/min, ETA. Skipped when resuming.
+if not PREV:
+    with step("embeddings"):
+        EMBED_EXTRA = ACC + P.progress_overrides(COUNTS["items"],
+                                                 every_n_batches=50 if ACCELERATOR == "gpu" else 25)
+        for cmd in P.embed_commands(BEAUTY, os.path.join(WORK, "runs", "embed"), EMB, extra=EMBED_EXTRA):
+            P.run(cmd, os.path.join(LOGS, "embed.log"))
+        EMB_REPORT = P.embeddings_report(EMB, COUNTS["items"])
+        print("embeddings", EMB_REPORT)
+        if EMB_REPORT["errors"]:
+            raise RuntimeError("STOP: embeddings: " + "; ".join(EMB_REPORT["errors"]))
 
 # %%
 # RQ-KMeans semantic IDs (3 x 256 + de-duplication digit; precision 32, seed 42, one GPU
-# or CPU): same commands as train_sid.sh.
-clock.check("semantic IDs")
-SID = os.path.join(OUT, "beauty_sid.pt")
-SID_RUN = os.path.join(WORK, "runs", "sid")
-P.run(P.sid_train_command(BEAUTY, EMB, SID_RUN, extra=ACC), os.path.join(LOGS, "sid_train.log"))
-CKPT = P.latest_checkpoint(os.path.join(SID_RUN, "train", "checkpoints"))
-SID_EXTRA = ACC + P.progress_overrides(COUNTS["items"], every_n_batches=20)
-for cmd in P.sid_infer_commands(BEAUTY, EMB, SID_RUN, CKPT, SID, extra=SID_EXTRA):
-    P.run(cmd, os.path.join(LOGS, "sid_infer.log"))
-shutil.copy2(CKPT, os.path.join(OUT, "sid_codebook.ckpt"))
-SID_REPORT = P.sid_table_report(SID, COUNTS["items"])
-print("SID table", SID_REPORT)
-if SID_REPORT["errors"]:
-    raise RuntimeError("STOP: semantic-ID table: " + "; ".join(SID_REPORT["errors"]))
+# or CPU): same commands as train_sid.sh. Skipped when resuming.
+if not PREV:
+    with step("semantic IDs"):
+        SID_RUN = os.path.join(WORK, "runs", "sid")
+        P.run(P.sid_train_command(BEAUTY, EMB, SID_RUN, extra=ACC), os.path.join(LOGS, "sid_train.log"))
+        CKPT = P.latest_checkpoint(os.path.join(SID_RUN, "train", "checkpoints"))
+        SID_EXTRA = ACC + P.progress_overrides(COUNTS["items"], every_n_batches=20)
+        for cmd in P.sid_infer_commands(BEAUTY, EMB, SID_RUN, CKPT, SID, extra=SID_EXTRA):
+            P.run(cmd, os.path.join(LOGS, "sid_infer.log"))
+        shutil.copy2(CKPT, os.path.join(OUT, "sid_codebook.ckpt"))
+        SID_REPORT = P.sid_table_report(SID, COUNTS["items"])
+        print("SID table", SID_REPORT)
+        if SID_REPORT["errors"]:
+            raise RuntimeError("STOP: semantic-ID table: " + "; ".join(SID_REPORT["errors"]))
+        SID_SOURCE = f"computed in this run ({ACCELERATOR})"
+SID_SHA256 = P.sha256_file(SID)
+print("SID table sha256", SID_SHA256, "|", SID_SOURCE)
 
 # %%
 # Poisoned training data: the repo's poison.sh (bandwagon, 1%, target strategy unpopular,
 # seed 2), then labels.csv from forget_manifest.json, cross-checked against the data.
-clock.check("poisoning")
-POISONED = os.path.join(OUT, f"beauty_spam_{POISON_STRATEGY}")
-P.run(P.poison_command(BEAUTY, POISONED, POISON_STRATEGY, SEED), os.path.join(LOGS, "poison.log"))
-MANIFEST = json.load(open(os.path.join(POISONED, "forget_manifest.json")))
-LABELS, LABEL_ERRORS = P.labels_and_checks(BEAUTY, POISONED, MANIFEST)
-P.write_labels_csv(LABELS, os.path.join(OUT, "labels.csv"))
-N_FAKE = sum(f for _, f in LABELS)
-print(f"labels: {len(LABELS)} training users, {N_FAKE} fake | target items {MANIFEST['target_items']} "
-      f"| ratio {MANIFEST['poisoning_ratio']} | strategy {MANIFEST['target_strategy']} | seed {MANIFEST['seed']}")
-if LABEL_ERRORS:
-    raise RuntimeError("STOP: labels cross-check: " + "; ".join(LABEL_ERRORS))
-print("labels cross-check: PASS")
+with step("poisoning"):
+    P.run(P.poison_command(BEAUTY, POISONED, POISON_STRATEGY, SEED), os.path.join(LOGS, "poison.log"))
+    MANIFEST = json.load(open(os.path.join(POISONED, "forget_manifest.json")))
+    LABELS, LABEL_ERRORS = P.labels_and_checks(BEAUTY, POISONED, MANIFEST)
+    P.write_labels_csv(LABELS, os.path.join(OUT, "labels.csv"))
+    N_FAKE = sum(f for _, f in LABELS)
+    print(f"labels: {len(LABELS)} training users, {N_FAKE} fake | target items {MANIFEST['target_items']} "
+          f"| ratio {MANIFEST['poisoning_ratio']} | strategy {MANIFEST['target_strategy']} | seed {MANIFEST['seed']}")
+    if LABEL_ERRORS:
+        raise RuntimeError("STOP: labels cross-check: " + "; ".join(LABEL_ERRORS))
+    print("labels cross-check: PASS")
 
 # %%
 # versions.txt (run facts, pip freeze, hash of every output file) and the SUMMARY block.
+snapshot()
 freeze = subprocess.run([sys.executable, "-m", "pip", "freeze"], capture_output=True, text=True).stdout
 header = {
     "git commit": f"{GIT_COMMIT} ({REPO_URL} @ {BRANCH})",
@@ -198,6 +283,7 @@ header = {
     "torch": f"{TORCH_VERSION} (CUDA {torch.version.cuda})",
     "seeds": f"data/poisoning {SEED}; RQ-KMeans 42 (repo default)",
     "poisoning": f"bandwagon, ratio {MANIFEST['poisoning_ratio']}, strategy {POISON_STRATEGY}",
+    "semantic IDs": f"{SID_SOURCE}; sha256 {SID_SHA256}",
     "wall clock h": f"{clock.elapsed_h():.2f}",
 }
 for rec in REPORT.get("files", []):
@@ -205,14 +291,23 @@ for rec in REPORT.get("files", []):
 P.write_versions(os.path.join(OUT, "versions.txt"), header, freeze,
                  P.file_hashes(OUT, exclude=["versions.txt"]))
 
-print(f"accelerator: {ACCELERATOR}")
+print("output files:")
+for entry in sorted(os.listdir(OUT)):
+    path = os.path.join(OUT, entry)
+    if os.path.isdir(path):
+        n = sum(len(fs) for _, _, fs in os.walk(path))
+        print(f"  {entry + '/':32s} {n} files")
+    else:
+        print(f"  {entry:32s} {os.path.getsize(path) / 1e6:10.2f} MB")
+print(f"accelerator: {ACCELERATOR} | semantic IDs: {SID_SOURCE}")
 print(P.summary_block({
     "tests": {"pass": True, "detail": TESTS},
     "counts": {"pass": COUNTS == {"users": 22363, "items": 12101, "interactions": 198502},
                "detail": f"users {COUNTS['users']} / items {COUNTS['items']} / "
                          f"interactions {COUNTS['interactions']} (expected 22363 / 12101 / 198502)"},
     "sid_shape": {"pass": SID_REPORT["shape"] == [4, 12101] and not SID_REPORT["errors"],
-                  "detail": f"{SID_REPORT['shape']} (expected [4, 12101]), unique ids {SID_REPORT['unique_ids']}"},
+                  "detail": f"{SID_REPORT['shape']} (expected [4, 12101]), unique ids {SID_REPORT['unique_ids']}, "
+                            f"sha256 {SID_SHA256[:12]}"},
     "fake_users": {"pass": not LABEL_ERRORS,
                    "detail": f"{N_FAKE} fake of {len(LABELS)} training users "
                              f"(expected {P.expected_n_spam(MANIFEST['poisoning_ratio'], COUNTS['users'])}); "

@@ -295,6 +295,24 @@ def write_items(items_dir: str, texts: Sequence[Tuple[int, str]],
     return paths
 
 
+def content_digest(split_dir: str) -> str:
+    """sha256 over the serialized records of all shards in file-name order.
+
+    Independent of the GZIP container bytes, so two builds compare equal iff every record
+    (and its shard placement order) is identical.
+    """
+    tf = _tf()
+    h = hashlib.sha256()
+    for name in sorted(os.listdir(split_dir)):
+        if not name.endswith(".tfrecord.gz"):
+            continue
+        h.update(name.encode() + b"\0")
+        for rec in tf.data.TFRecordDataset(os.path.join(split_dir, name), compression_type="GZIP"):
+            raw = rec.numpy()
+            h.update(len(raw).to_bytes(8, "little") + raw)
+    return h.hexdigest()
+
+
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
@@ -374,6 +392,8 @@ def build(reviews_path: str, meta_path: str, out_dir: str,
         "items_missing": {f: sum(f not in meta[a] for a in item2id)
                           for f in ("title", "brand", "price", "categories")},
         "example_item_text": texts[0][1],
+        "content_sha256": {name: content_digest(os.path.join(out_dir, name))
+                           for name in (*SPLITS, "items")},
     }
 
 
