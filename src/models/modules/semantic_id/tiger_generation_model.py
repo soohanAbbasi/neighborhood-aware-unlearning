@@ -316,7 +316,11 @@ class SemanticIDGenerativeRecommender(TransformerBaseModule):
                         dim=1,
                     )
                 ).reshape(-1, self.num_embeddings_per_hierarchy)
-            candidate_logits[~valid_prefix_mask] = float("-inf")
+                # Pilot fix: this line was one level up, so it also ran for the first
+                # hierarchy, where the mask is 1-D [num_embeddings] and was already applied
+                # above; indexing [batch, num_embeddings] logits with it raised an IndexError
+                # whenever batch != num_embeddings (constrained decoding never ran).
+                candidate_logits[~valid_prefix_mask] = float("-inf")
 
         # Decode-time filter: at the final hierarchy, mask logits that would
         # complete a forbidden SID.

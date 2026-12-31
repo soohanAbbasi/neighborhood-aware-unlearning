@@ -43,3 +43,14 @@ RQ-KMeans seed 42. The repo default for the RQ-KMeans train and inference config
 GPU build (floating-point results differ between devices). All later runs reuse this exact
 table: 00_prepare verifies it (SID checks, its recorded statistics, and the attached codebook
 applied to the attached embeddings reproduces it exactly) and never recomputes it.
+
+## Constrained decoding fix (secondary evaluation only)
+
+`SemanticIDEncoderDecoder._beam_search_one_step` (`should_check_prefix=True`) applied the
+first-hierarchy prefix mask a second time with the wrong shape: a 1-D `[num_embeddings]`
+mask indexed `[batch, num_embeddings]` logits, which raises an IndexError whenever
+batch != num_embeddings. So constrained decoding never ran. The fix moves that line into the
+`else` branch, where the mask is `[beams, num_embeddings]` (as the code intends). The default
+`should_check_prefix=False` path, which is used for training, validation and the
+reproduction gate (beam 10, unconstrained), does not change. Only the secondary result (beam 20 +
+constrained) uses the fixed path. Test: `tests/pilot/test_constrained_decoding.py`.
