@@ -46,11 +46,66 @@ applied to the attached embeddings reproduces it exactly) and never recomputes i
 
 ## Constrained decoding fix (secondary evaluation only)
 
-`SemanticIDEncoderDecoder._beam_search_one_step` (`should_check_prefix=True`) applied the
-first-hierarchy prefix mask a second time with the wrong shape: a 1-D `[num_embeddings]`
-mask indexed `[batch, num_embeddings]` logits, which raises an IndexError whenever
-batch != num_embeddings. So constrained decoding never ran. The fix moves that line into the
-`else` branch, where the mask is `[beams, num_embeddings]` (as the code intends). The default
-`should_check_prefix=False` path, which is used for training, validation and the
-reproduction gate (beam 10, unconstrained), does not change. Only the secondary result (beam 20 +
-constrained) uses the fixed path. Test: `tests/pilot/test_constrained_decoding.py`.
+`SemanticIDGenerativeRecommender._beam_search_one_step`
+(`src/models/modules/semantic_id/tiger_generation_model.py`, `should_check_prefix=True`)
+applied the first-hierarchy prefix mask a second time with the wrong shape. A 1-D
+`[num_embeddings]` mask indexed `[batch, num_embeddings]` logits along the batch dimension:
+this raises an IndexError whenever batch != num_embeddings (and masks whole rows when they are
+equal). So constrained decoding never worked. No config in either upstream repo sets
+`should_check_prefix`.
+
+Upstream (checked before any GPU run):
+- snap-research/GRID `main` @ `2fe3475b2d369580234093f35d52b1a2f54d0472` (all 11 commits
+  fetched): the same code (identical AST of the `should_check_prefix` block), unchanged since
+  the initial upload `c893c37`. No fix on `main`.
+- pierre-lubitzsch/neighborhood-aware-unlearning `main` @
+  `43c7fa78774e21a7207c29d744eb196dbb52ac14` (only branch, 2 commits): the file is
+  byte-identical to our `main`; the block comes unchanged from `bf44697`. No fix.
+- GRID pull request #31 (not merged; commit `c071f35`, 2026-06-23) makes the same change: its
+  block has an AST identical to our fixed block (only the comments differ). The other open PRs
+  (#23, #28, #29, #30, #32) do not touch this file.
+
+Our fix is kept (upstream `main` has none). Exact diff (the only change to this file):
+
+```diff
+@@ -316,7 +316,11 @@ class SemanticIDGenerativeRecommender(TransformerBaseModule):
+                         dim=1,
+                     )
+                 ).reshape(-1, self.num_embeddings_per_hierarchy)
+-            candidate_logits[~valid_prefix_mask] = float("-inf")
++                # Pilot fix: this line was one level up, so it also ran for the first
++                # hierarchy, where the mask is 1-D [num_embeddings] and was already applied
++                # above; indexing [batch, num_embeddings] logits with it raised an IndexError
++                # whenever batch != num_embeddings (constrained decoding never ran).
++                candidate_logits[~valid_prefix_mask] = float("-inf")
+ 
+         # Decode-time filter: at the final hierarchy, mask logits that would
+         # complete a forbidden SID.
+```
+
+The default `should_check_prefix=False` path does not change: training, validation and the
+reproduction gate (beam 10, unconstrained) use it. Only the secondary result (beam 20 +
+constrained) uses the fixed path.
+
+Tests (`tests/pilot/test_constrained_decoding.py`). The full-search tests use the real model,
+built from `tiger_train_flat` with tiny sizes, on a toy table of 200 items with 32 codes per
+level:
+- `test_full_beam_search_constrained_generates_only_valid_items[beam-batch]`: beams 5 and 20 x
+  batch sizes 1, 2, 3, 7, 8, 16. Every generated SID is an item (0 invalid), with finite
+  positive probabilities and distinct beams per user.
+- `test_full_beam_search_unconstrained_does_generate_invalid_ids`: control. The same model
+  without the constraint emits non-item SIDs.
+- `test_unconstrained_bit_identical_before_and_after_fix[beam-batch]`: beams 10 and 20 x
+  batch sizes 1, 3, 8, 16, fixed seed and input. The ids and probabilities from the fixed method
+  and from the upstream method are bit-identical (`torch.equal`).
+- `test_fix_differs_from_upstream_by_exactly_the_moved_line`: the code lines (comments
+  ignored) of the current method and the upstream method differ by exactly the moved line.
+- `test_upstream_constrained_path_crashed`: the upstream method raises the IndexError.
+- `test_first_step_keeps_valid_first_codes_for_any_batch_size`,
+  `test_second_step_keeps_only_existing_items`, `test_unconstrained_default_unchanged`:
+  single-step checks on a stub.
+
+The upstream method is stored verbatim in `tests/pilot/data/upstream_beam_search_one_step.py.txt`
+(source commit, file sha256 and line range in its header), so these tests also run in the
+depth-1 clone on Kaggle. On the pre-fix file, the 12 constrained full-search cases, the
+first-step test and the diff test fail (14 of 26). On the fixed file, all 26 pass.
