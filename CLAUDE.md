@@ -47,6 +47,12 @@ on Snap's GRID (Hydra + PyTorch Lightning). License: non-commercial research onl
   is decided after a short smoke run. The optimized training loss is not changed.
 - Kaggle: T4, `trainer.devices=1`, `trainer.precision=32` for RQ-KMeans, checkpoint + resume
   (session limit).
+- OOM rule (pre-registered before the T4 smoke run): if the T4 smoke run hits CUDA OOM,
+  halve `data_loading.train_dataloader_config.dataloader.batch_size_per_device` (32 -> 16)
+  and `data_loading.train_dataloader_config.dataloader.collate_fn.max_batch_size`
+  (512 -> 256), and double `trainer.accumulate_grad_batches` (16 -> 32), so the effective
+  batch per optimizer step stays the same (512 users). Record it in DEVIATIONS.md. No other
+  training change without asking the user.
 
 ## Workflow
 - Claude writes code and tests here (CPU container; no GPU).
