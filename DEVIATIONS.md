@@ -32,3 +32,14 @@ Not written by us (no step of the pipeline reads them):
   The repo computes its own flan-t5-xl embeddings from `items/` `text`. (Only
   `bandwagon.py --method segment --segment_by embedding` would read item embeddings;
   `poison.sh` uses `--method bandwagon`.)
+
+## Semantic IDs built on CPU (fp32)
+
+The semantic IDs used by the pilot (`beauty_sid.pt`, shape [4, 12101]) and the flan-t5-xl
+item embeddings they come from were computed on a Kaggle CPU session (00_prepare Version 3,
+commit 3289784, `ACCELERATOR="cpu"`), not on a GPU: fp32 throughout, the repo's batch sizes,
+RQ-KMeans seed 42. The repo default for the RQ-KMeans train and inference configs is
+`bf16-mixed` on GPU; we use precision 32 in both modes. The values are not bit-identical to a
+GPU build (floating-point results differ between devices). All later runs reuse this exact
+table: 00_prepare verifies it (SID checks, its recorded statistics, and the attached codebook
+applied to the attached embeddings reproduces it exactly) and never recomputes it.
