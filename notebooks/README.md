@@ -52,6 +52,12 @@ must match `beauty_report.json`.
 - After training: best checkpoint (`val/recall@5`) on the test split with beam 10,
   unconstrained -> `metrics.json` and the reproduction gate. Then beam 20 + constrained ->
   `metrics_beam20_constrained.json` (see DEVIATIONS.md for the constrained-decoding fix).
+- `MODE = "profile"`: speed audit, measurement only (SPEED_AUDIT.md section 7). Throwaway
+  runs of `PROFILE_STEPS = 8` optimizer steps without validation: fp32 with 0/1/2 dataloader
+  workers, fp16 AMP, and on T4 x2 DDP on 2 GPUs (accumulation 8), all at 512 users per
+  optimizer step -> `profile_report.json` (host vs GPU time per micro-batch, speedups,
+  peak and worst-case memory, projected hours). Nothing is trained for real. A CPU
+  rehearsal (tiny batches) ran it end to end, including the worst-case pass at 512 windows.
 - `TRAIN_EXTRA` / `EVAL_EXTRA` are empty (repo config). They are recorded in every report.
 
 A CPU rehearsal here (tiny batches and steps, not representative of speed or quality) used
