@@ -17,6 +17,7 @@ import hashlib
 import math
 import os
 import subprocess
+import threading
 import sys
 import time
 from collections import deque
@@ -45,11 +46,17 @@ class SessionClock:
         return h
 
 
+class CommandTimeout(RuntimeError):
+    """``run`` killed the command after ``timeout_s`` seconds."""
+
+
 def run(cmd: Sequence[str], log_path: str, cwd: Optional[str] = None,
-        env: Optional[Dict[str, str]] = None, tail: int = 40) -> None:
+        env: Optional[Dict[str, str]] = None, tail: int = 40,
+        timeout_s: Optional[float] = None) -> None:
     """Run ``cmd``, stream its output to stdout and ``log_path``; raise if it fails.
 
-    On failure the last ``tail`` lines are repeated in the exception message.
+    On failure the last ``tail`` lines are repeated in the exception message. With
+    ``timeout_s`` the command is killed after that many seconds (``CommandTimeout``).
     """
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
     print("$ " + " ".join(cmd), flush=True)
@@ -60,11 +67,28 @@ def run(cmd: Sequence[str], log_path: str, cwd: Optional[str] = None,
         proc = subprocess.Popen(list(cmd), cwd=cwd, env=full_env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, bufsize=1)
         assert proc.stdout is not None
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            log.write(line)
-            last.append(line.rstrip("\n"))
-        rc = proc.wait()
+        killed = threading.Event()
+
+        def _kill():
+            killed.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout_s, _kill) if timeout_s is not None else None
+        if timer:
+            timer.daemon = True
+            timer.start()
+        try:
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                log.write(line)
+                last.append(line.rstrip("\n"))
+            rc = proc.wait()
+        finally:
+            if timer:
+                timer.cancel()
+    if killed.is_set():
+        raise CommandTimeout(f"command killed after {timeout_s:.0f} s: {' '.join(cmd)}\n"
+                             f"--- last {len(last)} lines (full log: {log_path}) ---\n" + "\n".join(last))
     if rc != 0:
         raise RuntimeError(f"command failed with exit code {rc}: {' '.join(cmd)}\n"
                            f"--- last {len(last)} lines (full log: {log_path}) ---\n" + "\n".join(last))
