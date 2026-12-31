@@ -51,7 +51,17 @@ on Snap's GRID (Hydra + PyTorch Lightning). License: non-commercial research onl
   halve `data_loading.train_dataloader_config.dataloader.batch_size_per_device` (32 -> 16)
   and `data_loading.train_dataloader_config.dataloader.collate_fn.max_batch_size`
   (512 -> 256), and double `trainer.accumulate_grad_batches` (16 -> 32), so the effective
-  batch per optimizer step stays the same (512 users). Record it in DEVIATIONS.md. No other
+  batch per optimizer step stays the same (512 users). Every setting counted in training
+  batches is scaled with the accumulation, so validation, early stopping and checkpoints happen
+  at the same optimizer steps as before: double `trainer.val_check_interval` (1600 -> 3200;
+  validation every 100 optimizer steps, early-stopping patience 10 validations = 1000 optimizer
+  steps). Settings counted in optimizer steps or validations stay unchanged:
+  `trainer.log_every_n_steps`, `max_steps`/`min_steps` (incl. `SMOKE_STEPS`), early-stopping
+  `patience`, ModelCheckpoint (saves at validation), and the TrainTimer clock and projections
+  (they read the run's actual accumulation and interval). Any snapshot interval added later must
+  be defined in optimizer steps. The four overrides are `src/pilot/train_run.py`
+  `OOM_RULE_OVERRIDES`; `tests/pilot/test_oom_rule.py` checks that only these keys change and
+  that the schedule in optimizer steps is identical. Record it in DEVIATIONS.md. No other
   training change without asking the user.
 
 ## Workflow

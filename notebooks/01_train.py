@@ -40,6 +40,10 @@ WORK = "/tmp/sidsec"      # repo clone and extracted data (not saved as notebook
 OUT = "/kaggle/working"
 INPUT_ROOT = "/kaggle/input"
 TRAIN_EXTRA = []          # extra Hydra overrides for training; empty = repo config
+# Only if the T4 smoke run hits CUDA OOM (pre-registered rule, CLAUDE.md), use exactly:
+# TRAIN_EXTRA = ["data_loading.train_dataloader_config.dataloader.batch_size_per_device=16",
+#                "data_loading.train_dataloader_config.dataloader.collate_fn.max_batch_size=256",
+#                "trainer.accumulate_grad_batches=32", "trainer.val_check_interval=3200"]
 EVAL_EXTRA = []           # extra Hydra overrides for evaluation; empty = repo config
 
 # %%

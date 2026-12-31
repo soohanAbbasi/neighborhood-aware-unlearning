@@ -33,6 +33,18 @@ SPLITS = ("training", "evaluation", "testing", "items")
 # Single T4: as evaluate.sh does for evaluation. should_skip_retry runs training in-process,
 # so a failure gives a non-zero exit code (the repo's retry launcher returns exit code 0
 # after failed retries).
+# Pre-registered OOM rule (CLAUDE.md): used only if the T4 smoke run hits CUDA OOM. Half the
+# micro-batch, double the accumulation, and double every setting counted in training batches
+# (only val_check_interval), so validation, early stopping and checkpoints fall on the same
+# optimizer steps. log_every_n_steps, max_steps and min_steps count optimizer steps; early
+# stopping patience counts validations: they stay unchanged.
+OOM_RULE_OVERRIDES = [
+    "data_loading.train_dataloader_config.dataloader.batch_size_per_device=16",
+    "data_loading.train_dataloader_config.dataloader.collate_fn.max_batch_size=256",
+    "trainer.accumulate_grad_batches=32",
+    "trainer.val_check_interval=3200",
+]
+
 SINGLE_DEVICE = ["trainer.devices=1", "trainer.strategy=auto", "trainer.sync_batchnorm=false",
                  "trainer.num_nodes=1"]
 NO_RETRY = ["++should_skip_retry=True"]
@@ -322,3 +334,23 @@ def smoke_report(status: Dict, horizons: Sequence[int] = (5000, 10000, 20000)) -
 def fmt(value, spec: str = ".3f", missing: str = "n/a") -> str:
     """Format a number that may be None."""
     return missing if value is None else format(value, spec)
+
+
+def validation_steps(accumulate: int, val_check_interval: int, max_steps: int) -> List[int]:
+    """Optimizer steps after which Lightning validates (and ModelCheckpoint saves), for an
+    unbounded training iterator: every ``val_check_interval`` training batches, i.e. after
+    optimizer step ``b // accumulate`` for each batch ``b`` that is a multiple of the interval.
+    The interval must be a multiple of ``accumulate`` (otherwise validation would fall inside
+    an accumulation window)."""
+    if val_check_interval % accumulate:
+        raise ValueError(f"val_check_interval {val_check_interval} is not a multiple of "
+                         f"accumulate_grad_batches {accumulate}")
+    every = val_check_interval // accumulate
+    return list(range(every, max_steps + 1, every))
+
+
+def early_stopping_steps(accumulate: int, val_check_interval: int, patience: int) -> Dict[str, int]:
+    """Early stopping in optimizer steps: the patience window (``patience`` validations without
+    improvement) and the earliest step it can stop (validation ``patience + 1``)."""
+    every = validation_steps(accumulate, val_check_interval, val_check_interval // accumulate)[0]
+    return {"patience_window_steps": patience * every, "earliest_stop_step": (patience + 1) * every}
