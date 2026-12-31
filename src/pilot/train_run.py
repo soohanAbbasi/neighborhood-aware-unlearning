@@ -299,15 +299,24 @@ def project_wallclock(opt_steps: int, steps_per_s: float, val_s: float, accumula
 def smoke_report(status: Dict, horizons: Sequence[int] = (5000, 10000, 20000)) -> Dict:
     """smoke_report.json from a TrainTimer status: rates, validation time, peak memory and
     projected wall clock (validation time = mean of the measured validations)."""
-    rate = status.get("opt_steps_per_s")
+    rate, source = status.get("opt_steps_per_s"), "after warm-up"
+    if not rate and status.get("opt_steps_per_s_incl_warmup"):
+        rate, source = status["opt_steps_per_s_incl_warmup"], "whole run incl. warm-up"
     vals = status.get("val_seconds") or []
     val_s = sum(vals) / len(vals) if vals else None
     report = {"measured": {k: status.get(k) for k in (
-        "global_step", "fit_wall_s", "opt_steps_per_s", "steady_window_steps", "val_count",
+        "global_step", "fit_wall_s", "opt_steps_per_s", "opt_steps_per_s_incl_warmup",
+        "steady_window_steps", "val_count",
         "val_seconds", "peak_gpu_mem_allocated_gb", "peak_gpu_mem_reserved_gb",
         "accumulate_grad_batches", "val_check_interval", "stop_reason")},
+        "opt_steps_per_s_used": rate, "rate_source": source if rate else None,
         "seconds_per_validation": val_s, "projections": []}
     if rate and val_s is not None:
         report["projections"] = [project_wallclock(h, rate, val_s, status["accumulate_grad_batches"],
                                                    int(status["val_check_interval"])) for h in horizons]
     return report
+
+
+def fmt(value, spec: str = ".3f", missing: str = "n/a") -> str:
+    """Format a number that may be None."""
+    return missing if value is None else format(value, spec)

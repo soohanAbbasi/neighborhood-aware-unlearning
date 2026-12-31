@@ -226,7 +226,8 @@ if MODE == "smoke":
                   "train_extra": TRAIN_EXTRA})
     json.dump(SMOKE, open(os.path.join(OUT, "smoke_report.json"), "w"), indent=1)
     m = SMOKE["measured"]
-    print(f"optimizer steps: {m['global_step']} | {m['opt_steps_per_s']} steps/s (validation excluded)")
+    print(f"optimizer steps: {m['global_step']} | {T.fmt(SMOKE['opt_steps_per_s_used'])} steps/s "
+          f"(validation excluded; {SMOKE['rate_source']})")
     print(f"validations: {m['val_count']} | seconds each: {m['val_seconds']}")
     print(f"peak GPU memory: allocated {m['peak_gpu_mem_allocated_gb']} GB, "
           f"reserved {m['peak_gpu_mem_reserved_gb']} GB")
@@ -307,7 +308,7 @@ if M10:
     print(f"beam {M10['beam']}, constrained {M10['constrained']}:", M10["metrics"])
     g = M10["gate"]
     for k, r in g["metrics"].items():
-        print(f"  {k}: {r['value']:.4f} (threshold {r['threshold']}) {'PASS' if r['pass'] else 'FAIL'}")
+        print(f"  {k}: {T.fmt(r['value'], '.4f')} (threshold {r['threshold']}) {'PASS' if r['pass'] else 'FAIL'}")
     print(f"REPRODUCTION GATE: {'PASS' if g['pass'] else 'FAIL'}"
           + ("" if g["applies"] else " (the gate applies to RUN='clean' only)"))
 
@@ -337,9 +338,9 @@ results = {
 if MODE == "smoke":
     m = SMOKE["measured"]
     proj = " | ".join(f"{p['opt_steps'] // 1000}k: {p['total_h']:.1f} h" for p in SMOKE["projections"])
-    results["smoke"] = {"pass": m["global_step"] == SMOKE_STEPS,
-                        "detail": f"{m['global_step']} steps | {m['opt_steps_per_s']:.3f} steps/s | "
-                                  f"{SMOKE['seconds_per_validation']:.0f} s/validation | peak GPU "
+    results["smoke"] = {"pass": m["global_step"] == SMOKE_STEPS and SMOKE["opt_steps_per_s_used"] is not None,
+                        "detail": f"{m['global_step']} steps | {T.fmt(SMOKE['opt_steps_per_s_used'])} steps/s | "
+                                  f"{T.fmt(SMOKE['seconds_per_validation'], '.0f')} s/validation | peak GPU "
                                   f"{m['peak_gpu_mem_reserved_gb']} GB reserved | {proj}"}
 else:
     tr = STATE.get("stages", {}).get("train", {})
@@ -349,7 +350,8 @@ else:
     for key, M in (("eval_beam10", M10), ("eval_beam20_constrained", M20)):
         results[key] = {"pass": M is not None, "detail": "not run" if M is None else
                         f"beam {M['beam']} constrained {M['constrained']}: recall@10 "
-                        f"{M['metrics'].get('recall@10'):.4f} ndcg@10 {M['metrics'].get('ndcg@10'):.4f}"}
+                        f"{T.fmt(M['metrics'].get('recall@10'), '.4f')} "
+                        f"ndcg@10 {T.fmt(M['metrics'].get('ndcg@10'), '.4f')}"}
     if M10 and RUN == "clean":
         results["gate"] = {"pass": M10["gate"]["pass"],
                            "detail": "recall@10 >= 0.045 AND ndcg@10 >= 0.024 (beam 10, unconstrained)"}

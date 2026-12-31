@@ -358,3 +358,14 @@ def test_notebook_01_in_sync_and_parameters():
     nb = json.load(open(os.path.join(REPO, "notebooks", "01_train.ipynb")))
     assert nb == NB.percent_to_notebook(src), \
         "regenerate: python -m src.pilot.notebook notebooks/01_train.py notebooks/01_train.ipynb"
+
+
+def test_smoke_report_rate_fallback_and_fmt():
+    status = {"global_step": 4, "opt_steps_per_s": None, "opt_steps_per_s_incl_warmup": 0.25,
+              "val_seconds": [2.0], "accumulate_grad_batches": 2, "val_check_interval": 4}
+    r = T.smoke_report(status, horizons=(10,))
+    assert r["opt_steps_per_s_used"] == 0.25 and r["rate_source"] == "whole run incl. warm-up"
+    assert r["projections"][0]["validations"] == 5
+    r = T.smoke_report(dict(status, opt_steps_per_s=0.5), horizons=(10,))
+    assert r["opt_steps_per_s_used"] == 0.5 and r["rate_source"] == "after warm-up"
+    assert T.fmt(None) == "n/a" and T.fmt(0.12345, ".2f") == "0.12"

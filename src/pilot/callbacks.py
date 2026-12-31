@@ -114,6 +114,7 @@ class TrainTimer(Callback):
         self.val_seconds = []
         self.intervals = []
         self.t0 = self.t_last_mark = self.t_warm = self.t_last_step = self.val_start = None
+        self.t_train_start = None
         self.start_step = self.last_step = self.warm_step = None
         self.val_s_at_warm = 0.0
         self.last_print = 0.0
@@ -139,6 +140,9 @@ class TrainTimer(Callback):
             "val_check_interval": trainer.val_check_interval,
             "fit_wall_s": None if self.t0 is None else time.time() - self.t0,
             "opt_steps_per_s": self._rate(),
+            "opt_steps_per_s_incl_warmup": None if self.t_train_start is None else steady_rate(
+                self.last_step - self.start_step, self.t_last_step - self.t_train_start,
+                sum(self.val_seconds)),
             "steady_window_steps": None if self.warm_step is None or self.last_step is None
             else self.last_step - self.warm_step,
             "val_count": len(self.val_seconds),
@@ -177,7 +181,7 @@ class TrainTimer(Callback):
     def on_train_start(self, trainer, pl_module) -> None:
         # After a resume the global step starts at the checkpoint's step.
         self.start_step = self.last_step = int(trainer.global_step)
-        self.t_last_step = time.time()
+        self.t_last_step = self.t_train_start = time.time()
         print(f"[timer] training starts at optimizer step {self.start_step}"
               + (f"; deadline in {(self.deadline - time.time()) / 3600:.2f} h" if self.deadline else ""),
               flush=True)
