@@ -14,6 +14,11 @@
 # - `MODE = "smoke"`: `SMOKE_STEPS` optimizer steps with validation as configured, then
 #   `smoke_report.json` (steps/s, seconds per validation, peak GPU memory, projected wall
 #   clock for 5k/10k/20k optimizer steps). Nothing is evaluated.
+# - `MODE = "profile"`: speed audit (SPEED_AUDIT.md), measurement only. Short throwaway runs
+#   of `PROFILE_STEPS` optimizer steps without validation: fp32 with 0/1/2 dataloader workers,
+#   fp16 AMP, and (on T4 x2) DDP on 2 GPUs with accumulation 8, all at 512 users per optimizer
+#   step. Host (data) vs device (GPU) time per micro-batch, peak memory, a worst-case
+#   micro-batch (512 windows) -> `profile_report.json`. Nothing is trained for real.
 # - `MODE = "full"`: training (repo config, one device) with checkpoints in
 #   `/kaggle/working/run/`. Training stops cleanly at a validation before the session limit
 #   and prints `RESUME NEEDED`; then attach this notebook's output and run it again. After
@@ -29,9 +34,11 @@
 REPO_URL = "https://github.com/soohanAbbasi/neighborhood-aware-unlearning"
 BRANCH = "fresh-start"
 RUN = "clean"             # "clean" (Beauty) or "poison" (beauty_spam_unpopular)
-MODE = "smoke"            # "smoke" or "full"
+MODE = "smoke"            # "smoke", "full" or "profile"
 SESSION_LIMIT_H = 9.0
 SMOKE_STEPS = 300         # optimizer steps in smoke mode
+PROFILE_STEPS = 8         # profile mode: optimizer steps per variant (the first 2 are warm-up)
+SMOKE_VAL_S = 164.0       # profile mode: seconds per validation measured by the T4 smoke run
 EVAL_RESERVE_H = 1.5      # full mode: training stops this long before SESSION_LIMIT_H
 MIN_EVAL_H = 0.5          # an evaluation starts only if at least this much time is left
 
@@ -53,8 +60,8 @@ import os, platform, subprocess, sys, time
 START = time.time()
 if RUN not in ("clean", "poison"):
     raise ValueError(f"RUN must be 'clean' or 'poison', got {RUN!r}")
-if MODE not in ("smoke", "full"):
-    raise ValueError(f"MODE must be 'smoke' or 'full', got {MODE!r}")
+if MODE not in ("smoke", "full", "profile"):
+    raise ValueError(f"MODE must be 'smoke', 'full' or 'profile', got {MODE!r}")
 import torch
 
 name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
@@ -204,7 +211,7 @@ if PREV:
         raise RuntimeError("STOP: the attached run does not match this input: " + "; ".join(errors))
     INFO = {**prev_info, "prepared_input": PREPARED}
 else:
-    print("previous 01_train output: none" + (" (smoke mode ignores it)" if MODE == "smoke" else ""))
+    print("previous 01_train output: none" + (f" ({MODE} mode ignores it)" if MODE != "full" else ""))
 STATE = T.load_state(STATE_PATH)
 STATE.setdefault("sessions", []).append({"start_unix": START, "git_commit": GIT_COMMIT, "mode": MODE})
 SESSION = len(STATE["sessions"])
@@ -238,6 +245,53 @@ if MODE == "smoke":
     for p in SMOKE["projections"]:
         print(f"projected {p['opt_steps']:>6d} optimizer steps: {p['total_h']:.2f} h "
               f"(train {p['train_h']:.2f} h + {p['validations']} validations {p['validation_h']:.2f} h)")
+    snapshot()
+
+# %%
+# MODE = "profile": speed audit, measurement only (throwaway runs; nothing is kept but reports).
+PROFILE = None
+if MODE == "profile":
+    from src.pilot import profiling as PR
+
+    n_gpus = torch.cuda.device_count()
+    reports = {}
+    for vname, vflags in PR.profile_variants(n_gpus).items():
+        out_json = os.path.join(LOGS, f"profile_{vname}.json")
+        cmd = PR.merge_overrides(
+            T.train_command(DATA, SID, os.path.join(WORK, "profile", vname), SEED,
+                            max_steps=PROFILE_STEPS),
+            PR.NO_VALIDATION + PR.profiler_overrides(out_json) + vflags + TRAIN_EXTRA)
+        print(f"--- {vname}: {vflags or 'repo config'}", flush=True)
+        clash = PR.conflicting_keys(TRAIN_EXTRA, vflags)
+        if clash:  # e.g. the OOM rule's accumulation would replace DDP's
+            reports[vname] = {"error": f"skipped: TRAIN_EXTRA also sets {clash}"}
+            print(f"{vname} SKIPPED: {reports[vname]['error']}", flush=True)
+            continue
+        try:
+            P.run(cmd, os.path.join(LOGS, f"profile_{vname}.log"),
+                  timeout_s=min(1800, START + SESSION_LIMIT_H * 3600 - 600 - time.time()))
+            reports[vname] = json.load(open(out_json))
+        except Exception as e:  # one failed variant (e.g. OOM) must not hide the others
+            reports[vname] = {"error": f"{type(e).__name__}: {e}"[:500]}
+            print(f"{vname} FAILED: {reports[vname]['error']}", flush=True)
+    PROFILE = {"variants": {k: {kk: vv for kk, vv in r.items() if kk != "rows"}
+                            for k, r in reports.items()},
+               "summary": PR.profile_summary(reports, SMOKE_VAL_S),
+               "profile_steps": PROFILE_STEPS, "smoke_val_s": SMOKE_VAL_S, "gpus": n_gpus,
+               "cpu_count": os.cpu_count(), "git_commit": GIT_COMMIT, "gpu": name}
+    json.dump(PROFILE, open(os.path.join(OUT, "profile_report.json"), "w"), indent=1)
+    print(f"{'variant':22s} {'s/step':>7s} {'speedup':>7s} {'host s/mb':>9s} {'dev s/mb':>8s} "
+          f"{'host %':>6s} {'peak GB':>7s} {'worst GB':>8s} {'5k h':>6s} {'10k h':>6s}")
+    for vname, r in PROFILE["summary"].items():
+        wc = r["worst_case"] or {}
+        print(f"{vname:22s} {T.fmt(r['s_per_opt_step'], '7.2f'):>7s} "
+              f"{T.fmt(r['speedup_vs_baseline'], '7.2f'):>7s} "
+              f"{T.fmt(r['host_s_per_micro_batch'], '9.3f'):>9s} "
+              f"{T.fmt(r['device_s_per_micro_batch'], '8.3f'):>8s} "
+              f"{T.fmt(None if r['host_share'] is None else 100 * r['host_share'], '6.1f'):>6s} "
+              f"{T.fmt(r['peak_gpu_mem_allocated_gb'], '7.2f'):>7s} "
+              f"{T.fmt(wc.get('peak_gpu_mem_allocated_gb'), '8.2f'):>8s} "
+              f"{T.fmt(r['hours'].get(5000), '6.1f'):>6s} {T.fmt(r['hours'].get(10000), '6.1f'):>6s}")
     snapshot()
 
 # %%
@@ -339,7 +393,17 @@ results = {
     "tests": {"pass": True, "detail": TESTS},
     "input": {"pass": True, "detail": f"{PREPARED} | SID sha256 {SID_SHA256[:12]} | data {T.RUNS[RUN]}"},
 }
-if MODE == "smoke":
+if MODE == "profile":
+    for vname, r in PROFILE["summary"].items():
+        wc = r["worst_case"] or {}
+        results[f"profile_{vname}"] = {
+            "pass": r["s_per_opt_step"] is not None,
+            "detail": PROFILE["variants"][vname].get("error") or
+            f"{T.fmt(r['s_per_opt_step'], '.2f')} s/step | x{T.fmt(r['speedup_vs_baseline'], '.2f')} | "
+            f"host {T.fmt(r['host_share'] and 100 * r['host_share'], '.1f')}% | peak "
+            f"{T.fmt(r['peak_gpu_mem_allocated_gb'], '.2f')} GB | worst case "
+            f"{T.fmt(wc.get('peak_gpu_mem_allocated_gb'), '.2f')} GB {wc.get('ok', wc.get('skipped', ''))}"}
+elif MODE == "smoke":
     m = SMOKE["measured"]
     proj = " | ".join(f"{p['opt_steps'] // 1000}k: {p['total_h']:.1f} h" for p in SMOKE["projections"])
     results["smoke"] = {"pass": m["global_step"] == SMOKE_STEPS and SMOKE["opt_steps_per_s_used"] is not None,
