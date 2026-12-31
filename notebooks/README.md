@@ -30,3 +30,34 @@ poisoned training data (bandwagon 1%, `unpopular`, seed 2) with `labels.csv`, in
 On Kaggle CPU the embeddings alone take ~8.7 h, so a cpu-mode run from scratch does not fit
 `SESSION_LIMIT_H = 9.0` together with the other steps; resume from the output that already
 holds the embeddings and SID table.
+
+## 01_train
+
+TIGER training and test evaluation on one Kaggle T4 (Accelerator "GPU T4 x2", one GPU
+used; Internet on). Input: the 00_prepare output, found automatically under
+`/kaggle/input` (the `.tar` copies are used if its folders are missing). The SID table must
+match the verified table (sha256 `5239c3d71773...` and its statistics), and the clean splits
+must match `beauty_report.json`.
+
+- `RUN = "clean"` (Beauty) or `"poison"` (`beauty_spam_unpopular`, labels cross-check).
+- `MODE = "smoke"`: `SMOKE_STEPS = 300` optimizer steps with validation as configured, then
+  `smoke_report.json`. Optimizer steps are batches / 16 (`accumulate_grad_batches`), and
+  validation runs every 1600 batches = 100 optimizer steps.
+- `MODE = "full"`: repo training config on one device. Training ends by early stopping
+  (patience 10 validations) or `max_steps`. The training iterator is unbounded, so epochs never
+  end. Training stops at a validation when the next one would end after
+  `SESSION_LIMIT_H - EVAL_RESERVE_H`, and prints `RESUME NEEDED`. Attach that version's
+  output and run again: training continues from `run/checkpoints/last.ckpt`, and finished
+  stages (`pilot_state.json`) are skipped.
+- After training: best checkpoint (`val/recall@5`) on the test split with beam 10,
+  unconstrained -> `metrics.json` and the reproduction gate. Then beam 20 + constrained ->
+  `metrics_beam20_constrained.json` (see DEVIATIONS.md for the constrained-decoding fix).
+- `TRAIN_EXTRA` / `EVAL_EXTRA` are empty (repo config). They are recorded in every report.
+
+A CPU rehearsal here (tiny batches and steps, not representative of speed or quality) used
+the notebook code unchanged except the repo URL, the T4 check, the SID fingerprint of a
+local stand-in table, and these overrides. It covered: smoke; full session 1 stopped by the
+clock (RESUME NEEDED); session 2 resumed from step 12 to 16; session 3 ran evaluation only.
+In this container, training steps with the default batches (32 users expanded to up to 512
+prefix windows of up to 480 tokens) used 3-12 GB of RAM on CPU. GPU memory on the T4 is
+measured by the smoke run.
