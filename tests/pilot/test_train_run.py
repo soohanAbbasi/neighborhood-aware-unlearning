@@ -369,3 +369,25 @@ def test_smoke_report_rate_fallback_and_fmt():
     r = T.smoke_report(dict(status, opt_steps_per_s=0.5), horizons=(10,))
     assert r["opt_steps_per_s_used"] == 0.5 and r["rate_source"] == "after warm-up"
     assert T.fmt(None) == "n/a" and T.fmt(0.12345, ".2f") == "0.12"
+
+
+def test_best_checkpoint_in_fresh_interpreter(tmp_path):
+    """Unpickling a real Lightning checkpoint imports repo modules: best_checkpoint must work
+    without the caller importing src.utils first (as in the notebook)."""
+    import subprocess
+
+    ckpt_dir = tmp_path / "run" / "checkpoints"
+    ckpt_dir.mkdir(parents=True)
+    name = "checkpoint_epoch=000_step=000002.ckpt"
+    code = (
+        "import torch, src.utils\n"
+        "from src.data.loading.components.interfaces import SemanticIDDatasetConfig\n"
+        f"obj = {{'callbacks': {{'ModelCheckpoint': {{'best_model_path': '/x/{name}'}}}}, "
+        "'cfg_class': SemanticIDDatasetConfig}\n"
+        f"torch.save(obj, r'{ckpt_dir / 'last.ckpt'}'); torch.save({{}}, r'{ckpt_dir / name}')\n")
+    subprocess.run([sys.executable, "-c", code], cwd=REPO, check=True)
+    res = subprocess.run([sys.executable, "-c", "from src.pilot import train_run as T; "
+                          f"print(T.best_checkpoint(r'{tmp_path / 'run'}'))"],
+                         cwd=REPO, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-2000:]
+    assert res.stdout.strip().endswith(name)

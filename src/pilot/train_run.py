@@ -252,6 +252,8 @@ def best_checkpoint(run_dir: str) -> str:
     ``checkpoint_*.ckpt``, cross-checked against ``best_model_path`` stored in last.ckpt."""
     import torch
 
+    import src.utils  # noqa: F401  (unpickling a checkpoint imports repo modules; this order avoids a circular import)
+
     ckpt_dir = os.path.join(run_dir, "checkpoints")
     cands = sorted(glob.glob(os.path.join(ckpt_dir, "checkpoint_*.ckpt")))
     if len(cands) != 1:
